@@ -68,7 +68,8 @@ const B = await connect(); all.push(B);
 const t0 = once(A, 'turnover'); B.emit('join', room.toLowerCase());
 check((await t0) === B.id && /^[0-9a-f]{32}$/.test(B.token||'') && B.token !== A.token, 'game starts; joiner moves first; own token');
 
-let ev = once(A, 'attacked'); B.emit('attack', [0,0]); let r = await ev;
+// Wait for both copies: a late copy at B would otherwise answer the next once(B, …).
+let ev = Promise.all([once(A, 'attacked'), once(B, 'attacked')]); B.emit('attack', [0,0]); let [r] = await ev;
 check(r.hit && !r.game_over, 'hit');
 ev = once(B, 'attacked'); B.emit('attack', [9,9]); await ev;
 ev = once(B, 'attacked'); A.emit('attack', [9,9]); r = await ev;
