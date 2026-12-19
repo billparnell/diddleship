@@ -5,45 +5,54 @@
 	import { State } from '$lib/state.svelte';
 	import { Users } from 'lucide-svelte';
 
-	let gameState = new State();
+	let gameState = $state(new State());
 
 	function leaveRoom() {
 		gameState.socket.emit('leave');
 		gameState = new State();
 	}
+
+	// During play the board you tap goes first on phones, so firing needs no scroll.
+	let playing = $derived(!gameState.hasNotStarted());
 </script>
 
-<div class="min-h-screen bg-base-300 py-8 px-4 sm:px-6 lg:px-8">
+<div class="min-h-screen bg-base-300 py-4 px-3 sm:py-8 sm:px-6 lg:px-8 text-lg">
 	<div class="max-w-7xl mx-auto">
 		<Header />
 
 		<main class="bg-base-100 shadow-xl rounded-xl overflow-hidden">
-			<div class="p-6 space-y-6">
-				<div class="flex justify-between items-center">
-					<h2 class="text-2xl font-semibold rounded-full bg-base-300 py-3 px-6">
+			<div class="p-3 sm:p-6 space-y-6">
+				<div class="flex flex-col gap-3 sm:flex-row sm:justify-between sm:items-center">
+					<h2
+						class="text-xl sm:text-2xl font-semibold rounded-full bg-base-300 py-3 px-6 text-center sm:text-left"
+					>
 						{gameState.hasNotStarted()
 							? 'Place your ships'
-							: gameState.turn >= 0
-								? 'Make a guess'
-								: 'Waiting for opponent'}
+							: gameState.phase === 'gameover'
+								? 'Game over'
+								: gameState.turn >= 0
+									? 'Your turn — tap a square to fire'
+									: 'Their turn'}
 					</h2>
 					{#if gameState.room}
-						<div class="flex flex-row h-full items-center space-x-4">
+						<div class="flex flex-row items-center gap-3">
 							<button
-								class="rounded-full bg-base-300 px-4 uppercase font-mono font-bold tracking-wide text-xl py-2.5 tooltip tooltip-bottom"
+								class="h-14 rounded-full bg-base-300 px-4 uppercase font-mono font-bold tracking-wide text-xl tooltip tooltip-bottom"
 								data-tip="Copy"
 								onclick={() => navigator.clipboard.writeText(gameState.room)}
 							>
 								{gameState.room}
 							</button>
-							<div class="rounded-full bg-base-300 px-4 flex items-center space-x-2 py-3">
+							<div class="h-14 rounded-full bg-base-300 px-4 flex items-center gap-2">
 								<div
 									class="size-3 bg-green-500 rounded-full shadow-[0_0_10px] shadow-green-500"
 								></div>
 								<div class="font-mono font-bold">{gameState.users}</div>
 								<Users />
 							</div>
-							<button class="btn btn-error text-xl" onclick={leaveRoom}>Leave</button>
+							<button class="btn btn-error h-14 min-h-14 text-xl ml-auto" onclick={leaveRoom}
+								>Leave</button
+							>
 						</div>
 					{/if}
 				</div>
@@ -58,7 +67,7 @@
 							callback={() => {}}
 						/>
 					</div>
-					<div>
+					<div class={playing ? 'order-first md:order-none' : ''}>
 						<h3 class="text-lg font-medium mb-2">Opponent's Board</h3>
 						<div class="relative">
 							<Board
@@ -76,13 +85,18 @@
 										<p class="text-lg">
 											{gameState.turn >= 0 ? 'You win!' : 'You lose!'}
 										</p>
-										<button
-											class="btn btn-primary mt-4 pointer-events-auto"
-											onclick={() => gameState.playAgain()}
-										>
-											Play Again
-										</button>
-										<button class="btn btn-secondary mt-4 ml-4 pointer-events-auto" onclick={leaveRoom}>Leave</button>
+										<div class="mt-4 flex flex-wrap justify-center gap-3">
+											<button
+												class="btn btn-primary h-14 min-h-14 text-lg pointer-events-auto"
+												onclick={() => gameState.playAgain()}
+											>
+												Play Again
+											</button>
+											<button
+												class="btn btn-secondary h-14 min-h-14 text-lg pointer-events-auto"
+												onclick={leaveRoom}>Leave</button
+											>
+										</div>
 									</div>
 								</div>
 							{/if}
@@ -101,8 +115,8 @@
 			</div>
 		</main>
 
-		<footer class="mt-8 text-center text-gray-500">
-			<p>&copy; 2024 Diddleship Online. All rights reserved.</p>
+		<footer class="mt-8 text-center text-base-content/60">
+			<p>Diddleship</p>
 		</footer>
 	</div>
 </div>

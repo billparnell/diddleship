@@ -35,9 +35,9 @@
 						? 'bg-secondary'
 						: cell === 'h'
 							? 'bg-accent'
-							: 'bg-primary'} flex items-center justify-center {!board.isOpponent
+							: 'bg-primary'} flex items-center justify-center touch-manipulation {!board.isOpponent
 						? 'cursor-default'
-						: ''}"
+						: 'active:brightness-75 active:ring-2 active:ring-base-content active:z-10'}"
 					onclick={() => callback(i, j)}
 				>
 					{#if cell === 's'}

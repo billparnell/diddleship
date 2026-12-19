@@ -5,12 +5,12 @@
   `PORT=3000`, Serverless; Cloudflare proxied). Game works end to end: socket
   e2e passes on the live site, and a headless-Chrome run at 375px played a game.
 - **Live build** includes the Diddleship rename (page title verified
-  2026-12-18). Unpushed: docs-only commits (backlog Phase 4, wrap docs).
-- **Waiting on Bill:** (1) push `main` (docs only — no behavior change);
+  2026-12-18). Unpushed: docs commits + Phase 0 (375px layout fixes — a
+  UI change; pushing redeploys).
+- **Waiting on Bill:** (1) push `main`;
   (2) Railway → diddleship → Metrics, confirm memory drops to zero when idle
   (Serverless); (3) a real game on two phones.
-- **Next task:** Phase 0 below (375px layout fixes) — small, and Phases 1–4
-  build on the same screen. Then Phase 1.
+- **Next task:** Phase 1 below (server Ready protocol). Phase 0 is done.
 
 
 ## Now
@@ -21,7 +21,7 @@ then commit. Check UI at 375px — headless Chrome works without the extension
 pattern: two CDP targets, `Emulation.setDeviceMetricsOverride` 375×812, click
 "Create Room" in one, type the code + "Join Room" in the other.
 
-- [ ] **Phase 0 — 375px layout fixes** (found 2026-12-18 by headless Chrome on
+- [x] **Phase 0 — 375px layout fixes** — done 2026-12-18, see log (found 2026-12-18 by headless Chrome on
   the live site; `app/src/routes/+page.svelte`, `app/src/lib/*.svelte`)
   - **Bug:** the top row (status pill + code + player count + red Leave) is
     wider than 375px; Leave is cut off at the right edge and `main` has
@@ -126,6 +126,17 @@ pattern: two CDP targets, `Emulation.setDeviceMetricsOverride` 375×812, click
    for memory dropping to zero when idle.
 
 ## Log
+- 2026-12-18 — Phase 0 done: top row stacks at 375px (Leave always
+  reachable), 56px controls, 18px body text, opponent's board on top during
+  play, "Your turn — tap a square to fire" / "Their turn" / "Game over",
+  footer "Diddleship", pressed state on target cells. Also made `gameState`
+  `$state` (Leave replaces it; ESLint flagged it once a `$derived` read it).
+  Verified: 14 unit tests, ESLint, build, local socket e2e, and a full
+  two-tab headless game at 375px (no sideways scroll, no console errors).
+  Noticed, not fixed: `state.svelte.ts` sets `phase` with `this.turn ? …`,
+  and -1 is truthy, so `phase` reads 'selfturn' on their turn too. Nothing in
+  the UI reads selfturn/otherturn today; fix it in Phase 2 when the status
+  line moves to phase.
 - 2026-12-18 (wrap) — Ran the 375px check with headless Chrome on the live
   site (it had been wrongly marked blocked — the PLAYBOOK already covers
   no-extension checks). Game plays; layout issues logged as Phase 0. Added

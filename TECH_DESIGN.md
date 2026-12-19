@@ -63,12 +63,24 @@ ends when a fleet is gone; rejoining a finished room you were in = rematch
 - A game starts only when both boards are stored. Tokens are never logged.
 - Not covered: per-IP limits (bots that stay connected can hold the room cap).
 
-## Visual system (inherited, not yet aligned with house rules)
-Tailwind 3 + daisyUI 4 (dark theme by default), lucide icons. Measured at 375px
-on 2026-12-18 (headless Chrome, live site): no sideways scroll, but buttons are
-48px (rule: ≥56), body text 16px (rule: ≥18), board cells ~25px, the top status
-row overflows (Leave button cut off), and the board you fire at sits below your
-own board. Fix list is in BACKLOG.md "Phase 0".
+## Visual system (inherited Tailwind/daisyUI, aligned to house rules at 375px)
+Tailwind 3 + daisyUI 4 (dark theme by default), lucide icons. Phase 0
+(2026-12-18) brought the phone layout in line with the house rules:
+- Body text 18px (`text-lg` on the page root). Every control outside the grid
+  is 56px tall (`h-14 min-h-14` on daisyUI `.btn`, since `.btn` defaults to 48px).
+- The top row stacks on phones: status pill on its own line, then code / player
+  count / Leave. Leave is always on screen (`main` keeps `overflow-hidden`).
+- During play the opponent's board (the one you tap) is ordered first on phones
+  (`order-first md:order-none`); before the game your own board comes first.
+  Side by side from `md` up, as upstream.
+- Board cells are ~28px at 375px — a 10×10 grid can't reach 56px, accepted.
+  The whole cell is the button; the opponent board shows a pressed state
+  (`active:brightness-75` + ring) and uses `touch-manipulation` (no double-tap zoom).
+- Status wording: "Place your ships" / "Your turn — tap a square to fire" /
+  "Their turn" / "Game over".
+- Known quirk: daisyUI's button-pop animation briefly scales buttons to 95%,
+  so a measurement right after a render can read 53px. Not a real shortfall.
+- Not yet tokenized: colours are daisyUI theme classes, no `theme.css`.
 
 ## Testing
 - `cargo test` — store and board rules (14 tests).
