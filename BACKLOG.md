@@ -1,10 +1,52 @@
 # Backlog
 
-## Now
-- [ ] Browser check of the UI at 375px (two tabs) — blocked 2026-12-18: Chrome
-      extension not connected. Server side already verified (unit + socket e2e).
-- [x] First Railway deploy (2026-12-18). Serverless: confirm memory hits zero when idle (Metrics tab).
-- [ ] Play a full game on two devices against the Railway URL.
+## Now — Placement + Ready (decided 2026-12-18, see PRODUCT_BRIEF.md)
+Do one phase per session, in order. Each ends green (`cargo test`,
+`node scripts/e2e.mjs` against a local server, `cd app && npm run build`),
+then commit.
+
+- [ ] **Phase 1 — Server: Ready protocol** (`src/game.rs`, `src/main.rs`)
+  - Replace the server-initiated `upload` ack (`begin_game`) with a client
+    `ready` event carrying the board, answered by a socket.io ack
+    `{ok: true}` or `{ok: false, error: "<plain words>"}` (e.g. invalid fleet).
+  - `unready` event: un-locks your ships; only allowed before the game starts.
+  - `Player` gets `ready: bool`. Store methods roughly: `set_ready(sid, board)
+    -> Result<bool /* both ready */>`, `set_unready(sid)`, `ready_state(code)`.
+  - Broadcast `ready-state` `{room, ready: [seat1, seat2]}` or per-player
+    `{you, opponent}` on every change, on join, and on reconnect.
+  - Start when both seats are filled and both ready and status is Waiting.
+    First move: the player who joined (seat 2), same as today.
+  - Reconnect before the start: send the player's stored board (if any) and
+    ready flags back (e.g. a `placement-restore` event) so their layout survives
+    a refresh. Opponent leaving clears nothing else (their record is removed).
+  - Rematch (rejoin a finished room): clear boards **and** ready flags.
+  - Tests in `game.rs`: ready/unready, invalid board rejected, start only when
+    both ready, unready refused after start, rematch resets ready, reconnect
+    keeps board + ready. Update `scripts/e2e.mjs`: clients send `ready` instead
+    of answering `upload`.
+- [ ] **Phase 2 — Client: tap-to-move placement + Ready button** (`app/src/lib/`)
+  - Track ships as `{len, row, col, horizontal}`; derive the grid from them.
+  - Tap any cell of a ship → selected (highlight). Tap an empty cell → move the
+    selected ship so its top/left end is there. "Turn" rotates the selected ship
+    in place. Reuse `isOverlapping` (ignoring the ship being moved) — refuse bad
+    spots with a plain message like "Ships can't touch — try another square."
+  - Buttons ≥56px tall: **Shuffle**, **Turn**, **Ready** (becomes **Change
+    ships** while ready, which sends `unready`).
+  - Editing allowed until you're Ready or the game starts. Ready needs a room
+    (you can be Ready while waiting for your friend).
+  - Status line in plain words: "Place your ships, then tap Ready" /
+    "Waiting for your friend to get ready" / "Your turn" / "Their turn".
+  - Rematch starts from your previous layout.
+- [ ] **Phase 3 — Verify + ship.** Drive it in a real browser at 375px with two
+  tabs (Chrome extension needed — it wasn't connected on 2026-12-18): place,
+  turn, refuse a bad spot, Ready/Change ships, full game, refresh mid-setup,
+  rematch. Fix what's found, push, run `node scripts/e2e.mjs
+  https://diddleship.parnellprojects.com`.
+
+## Also open
+- [ ] Browser check of the current UI at 375px — folded into Phase 3.
+- [ ] Serverless: confirm memory hits zero when idle (service → Metrics).
+- [ ] Play a full game on two real devices against the live site.
 
 ## Next
 - [x] Live at https://diddleship.parnellprojects.com (2026-12-18) — proxied (`server: cloudflare`, `cf-ray`); 13-step socket e2e passes against it.
@@ -43,3 +85,6 @@
 - 2026-12-18 — Deployed to Railway (Dockerfile, PORT=3000, Serverless) and
   attached diddleship.parnellprojects.com via Cloudflare (proxied). Socket e2e
   green on the live domain. UI not yet eyeballed at 375px.
+- 2026-12-18 — Renamed to Diddleship. Decided ship placement: tap-to-move +
+  Ready button (phases above). Moved the socket e2e test into
+  `scripts/e2e.mjs` (passes against the live site). Added PRODUCT_BRIEF.md.

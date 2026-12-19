@@ -33,4 +33,7 @@ its original stack, deployed to Railway as one service. No database.
 - `PORT` (Railway injects; default 3000), `STATIC_DIR` (set in Dockerfile; default `app/build`).
 
 ## Docs
-- `BACKLOG.md` — deploy steps, open items, dated log.
+- `PRODUCT_BRIEF.md` — what it is, who for, decisions.
+- `BACKLOG.md` — current phases (top unchecked = next task), deploy steps, log.
+- `scripts/e2e.mjs` — two-player socket test: `node scripts/e2e.mjs [url]`
+  (start the server first: `cargo run --release` after `cd app && npm run build`).
