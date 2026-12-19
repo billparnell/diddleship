@@ -24,8 +24,8 @@ pub type Db = Arc<Mutex<Store>>;
 
 #[derive(Debug, Error, PartialEq)]
 pub enum Error {
-    #[error("Room full, potential replacement {0:?}")]
-    RoomFull(Option<String>),
+    #[error("Room full")]
+    RoomFull,
     #[error("Room not full")]
     RoomNotFull,
     #[error("GameOver room joined")]
@@ -38,6 +38,10 @@ pub enum Error {
     NoSuchRoom,
     #[error("Board not uploaded")]
     NoBoard,
+    #[error("Board is not a valid fleet")]
+    InvalidBoard,
+    #[error("Game not started")]
+    NotStarted,
     #[error("Invalid Move")]
     InvalidMove,
     #[error("Code Generation Limit Reached")]
@@ -57,6 +61,9 @@ pub enum Status {
 #[derive(Debug)]
 struct Player {
     room: String,
+    /// Secret reconnect token, sent only to this player. Socket ids are
+    /// broadcast to the room, so they must never be accepted as credentials.
+    token: String,
     board: Option<Board>,
     /// Set when the socket disconnects; cleared when the player reconnects.
     abandoned_at: Option<Instant>,
@@ -66,6 +73,7 @@ impl Player {
     fn new(room: &str) -> Self {
         Player {
             room: room.to_string(),
+            token: format!("{:032x}", rand::thread_rng().gen::<u128>()),
             board: None,
             abandoned_at: None,
         }
@@ -111,8 +119,27 @@ impl Store {
         Err(Error::CodeGenerationLimitReached)
     }
 
+    /// The player's secret reconnect token, to send to that socket only.
+    pub fn token_of(&self, sid: &str) -> Option<String> {
+        self.players.get(sid).map(|p| p.token.clone())
+    }
+
+    /// Moves the seat holding `token` to socket `new_sid`. Returns its room.
+    pub fn reconnect(&mut self, token: &str, new_sid: &str) -> Option<String> {
+        let old = self
+            .players
+            .iter()
+            .find(|(_, p)| constant_time_eq(p.token.as_bytes(), token.as_bytes()))
+            .map(|(id, _)| id.clone())?;
+        self.update_sid(&old, new_sid);
+        self.room_of(new_sid)
+    }
+
     pub fn add_room(&mut self, sid: &str) -> Result<String> {
         self.delete_sid(sid);
+        if self.rooms.len() >= MAX_ROOMS {
+            self.evict_abandoned_rooms();
+        }
         if self.rooms.len() >= MAX_ROOMS {
             return Err(Error::TooManyRooms);
         }
@@ -135,6 +162,13 @@ impl Store {
         if room.players.iter().flatten().any(|p| p == sid) {
             // Rejoining a finished game you were in resets it for a rematch.
             if room.stat == Status::GameOver {
+                // Fresh boards come from the upload step; drop the old ones so
+                // a failed upload can't start a game on a finished board.
+                for id in room.players.clone().iter().flatten() {
+                    if let Some(p) = self.players.get_mut(id) {
+                        p.board = None;
+                    }
+                }
                 if let Some(room) = self.rooms.get_mut(&code) {
                     room.stat = Status::Waiting;
                 }
@@ -145,13 +179,9 @@ impl Store {
         if room.stat == Status::GameOver {
             return Err(Error::GameOverRoom);
         }
-        if let [Some(p1), Some(p2)] = &room.players {
-            for p in [p1, p2] {
-                if self.is_abandoned(p) {
-                    return Err(Error::RoomFull(Some(p.clone())));
-                }
-            }
-            return Err(Error::RoomFull(None));
+        // A disconnected player's seat stays theirs: only their token gets it back.
+        if room.players.iter().all(Option::is_some) {
+            return Err(Error::RoomFull);
         }
         let slot = if room.players[0].is_none() { 0 } else { 1 };
 
@@ -168,13 +198,40 @@ impl Store {
             .is_some_and(|p| p.abandoned_at.is_some())
     }
 
+    /// Removes rooms in which every seated player has disconnected. Used when
+    /// the room cap is reached, so dropped connections can't hold it full.
+    fn evict_abandoned_rooms(&mut self) {
+        let stale: Vec<String> = self
+            .rooms
+            .values()
+            .filter(|r| r.players.iter().flatten().all(|p| self.is_abandoned(p)))
+            .flat_map(|r| r.players.iter().flatten().cloned())
+            .collect();
+        for id in &stale {
+            self.delete_sid(id);
+        }
+    }
+
     pub fn add_board(&mut self, sid: &str, board: Board) -> Result<()> {
+        if !board.is_valid_fleet() {
+            return Err(Error::InvalidBoard);
+        }
         self.players.get_mut(sid).ok_or(Error::NotInRoom)?.board = Some(board);
         Ok(())
     }
 
+    /// True when the room has two players and no game in progress.
+    pub fn ready_to_start(&self, code: &str) -> bool {
+        self.rooms
+            .get(code)
+            .is_some_and(|r| r.stat == Status::Waiting && r.players.iter().all(Option::is_some))
+    }
+
     pub fn get_game_state(&self, sid: &str, code: &str) -> Result<GameState> {
         let room = self.rooms.get(code).ok_or(Error::NoSuchRoom)?;
+        if room.stat == Status::Waiting {
+            return Err(Error::NotStarted);
+        }
 
         let turn = match room.stat {
             Status::P1Turn => room.players[0].as_deref() == Some(sid),
@@ -211,8 +268,20 @@ impl Store {
         Ok((turn, player_board, opponent_board, game_over))
     }
 
-    /// Starts the game in `code` with `sid` moving first.
+    /// Starts the game in `code` with `sid` moving first. Both players must
+    /// have uploaded a valid board.
     pub fn start(&mut self, sid: &str, code: &str) -> Result<()> {
+        let room = self.rooms.get(code).ok_or(Error::NoSuchRoom)?;
+        if room.stat != Status::Waiting {
+            return Err(Error::InvalidMove);
+        }
+        let [Some(p1), Some(p2)] = &room.players else {
+            return Err(Error::RoomNotFull);
+        };
+        let has_board = |id: &str| self.players.get(id).is_some_and(|p| p.board.is_some());
+        if !has_board(p1) || !has_board(p2) {
+            return Err(Error::NoBoard);
+        }
         let room = self.rooms.get_mut(code).ok_or(Error::NoSuchRoom)?;
         let [Some(p1), Some(p2)] = &room.players else {
             return Err(Error::RoomNotFull);
@@ -268,9 +337,8 @@ impl Store {
         Ok((hit, sunk, game_over))
     }
 
-    /// Moves a player record to a new socket id (reconnect, or taking over an
-    /// abandoned seat) and marks it active again.
-    pub fn update_sid(&mut self, old: &str, new: &str) {
+    /// Moves a player record to a new socket id and marks it active again.
+    fn update_sid(&mut self, old: &str, new: &str) {
         if old == new {
             if let Some(p) = self.players.get_mut(old) {
                 p.abandoned_at = None;
@@ -338,15 +406,28 @@ impl Store {
     }
 }
 
+/// Compares secrets without exiting early on the first differing byte.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// One ship of length 2 at (0,0)-(0,1); everything else empty.
-    fn tiny_board() -> Board {
+    /// Ship cells of a legal fleet: 5, 4, 3, 3, 2 on rows 0, 2, 4, 6, 8.
+    fn fleet_cells() -> Vec<(usize, usize)> {
+        [(0, 5), (2, 4), (4, 3), (6, 3), (8, 2)]
+            .iter()
+            .flat_map(|&(row, len)| (0..len).map(move |col| (row, col)))
+            .collect()
+    }
+
+    fn fleet() -> Board {
         let mut b = Board([['e'; 10]; 10]);
-        b[0][0] = 's';
-        b[0][1] = 's';
+        for (i, j) in fleet_cells() {
+            b[i][j] = 's';
+        }
         b
     }
 
@@ -355,8 +436,8 @@ mod tests {
         let mut s = Store::default();
         let code = s.add_room("a").unwrap();
         s.join_room("b", &code).unwrap();
-        s.add_board("a", tiny_board()).unwrap();
-        s.add_board("b", tiny_board()).unwrap();
+        s.add_board("a", fleet()).unwrap();
+        s.add_board("b", fleet()).unwrap();
         s.start("a", &code).unwrap();
         (s, code)
     }
@@ -369,7 +450,7 @@ mod tests {
         assert_eq!(s.room_of("a"), Some(code.clone()));
         s.join_room("b", &code.to_lowercase()).unwrap();
         assert_eq!(s.room_of("b"), Some(code.clone()));
-        assert_eq!(s.join_room("c", &code), Err(Error::RoomFull(None)));
+        assert_eq!(s.join_room("c", &code), Err(Error::RoomFull));
         assert_eq!(s.join_room("a", &code), Err(Error::AlreadyInRoom));
         assert_eq!(s.join_room("c", "ZZZZ"), Err(Error::NoSuchRoom));
     }
@@ -389,23 +470,81 @@ mod tests {
         assert_eq!(s.attack("b", (0, 0)), Err(Error::RoomNotFull)); // not b's turn
         assert_eq!(s.attack("a", (0, 0)), Ok((true, None, false)));
         assert_eq!(s.attack("a", (0, 0)), Err(Error::InvalidMove)); // already shot
-        assert_eq!(s.attack("a", (5, 5)), Ok((false, None, false)));
+        assert_eq!(s.attack("a", (9, 9)), Ok((false, None, false)));
         assert_eq!(s.rooms[&code].stat, Status::P2Turn);
         assert!(s.attack("b", (9, 9)).is_ok());
         assert_eq!(s.attack("a", (10, 0)), Err(Error::InvalidMove));
     }
 
     #[test]
-    fn sinking_last_ship_ends_game() {
+    fn sinking_last_ship_ends_game_and_rematch_clears_boards() {
         let (mut s, code) = started();
-        s.attack("a", (0, 0)).unwrap();
-        let (hit, sunk, over) = s.attack("a", (0, 1)).unwrap();
+        let cells = fleet_cells();
+        let (last, rest) = cells.split_last().unwrap();
+        for &cell in rest {
+            assert!(matches!(s.attack("a", cell), Ok((true, _, false))));
+        }
+        let (hit, sunk, over) = s.attack("a", *last).unwrap();
         assert!(hit && over);
-        assert_eq!(sunk, Some([(0, 0), (0, 1)]));
+        assert_eq!(sunk, Some([(8, 0), (8, 1)]));
         assert_eq!(s.rooms[&code].stat, Status::GameOver);
         assert_eq!(s.join_room("c", &code), Err(Error::GameOverRoom));
+
         assert_eq!(s.join_room("a", &code), Ok(())); // rematch
         assert_eq!(s.rooms[&code].stat, Status::Waiting);
+        assert!(s.ready_to_start(&code));
+        assert_eq!(s.start("a", &code), Err(Error::NoBoard)); // old boards dropped
+    }
+
+    #[test]
+    fn start_needs_both_valid_boards() {
+        let mut s = Store::default();
+        let code = s.add_room("a").unwrap();
+        s.join_room("b", &code).unwrap();
+        s.add_board("a", fleet()).unwrap();
+        assert_eq!(s.start("a", &code), Err(Error::NoBoard));
+        assert_eq!(
+            s.add_board("b", Board([['e'; 10]; 10])),
+            Err(Error::InvalidBoard)
+        );
+        assert_eq!(s.start("a", &code), Err(Error::NoBoard));
+        s.add_board("b", fleet()).unwrap();
+        assert_eq!(s.start("b", &code), Ok(()));
+        assert_eq!(s.start("b", &code), Err(Error::InvalidMove)); // already started
+    }
+
+    #[test]
+    fn fleet_validation() {
+        assert!(fleet().is_valid_fleet());
+        let mut extra = fleet();
+        extra[9][9] = 's'; // a sixth ship
+        assert!(!extra.is_valid_fleet());
+        let mut touching = fleet();
+        touching[1][5] = 's'; // diagonal to the end of the 5-ship
+        assert!(!touching.is_valid_fleet());
+        let mut bent = fleet();
+        bent[4] = ['e'; 10]; // move the row-4 3-ship to the right side as an L
+        bent[4][7] = 's';
+        bent[4][8] = 's';
+        bent[5][8] = 's';
+        assert!(!bent.is_valid_fleet());
+        let mut junk = fleet();
+        junk[9][9] = 'h'; // pre-hit cell
+        assert!(!junk.is_valid_fleet());
+        let mut vertical = fleet();
+        vertical[8][0] = 'e';
+        vertical[8][1] = 'e';
+        vertical[0][9] = 's';
+        vertical[1][9] = 's';
+        assert!(vertical.is_valid_fleet());
+    }
+
+    #[test]
+    fn client_style_random_placement_always_passes() {
+        // Board::randomize mirrors the client's placement algorithm (state.svelte.ts).
+        for _ in 0..1000 {
+            assert!(Board::randomize().is_valid_fleet());
+        }
     }
 
     #[test]
@@ -414,7 +553,7 @@ mod tests {
         s.attack("a", (0, 0)).unwrap();
         let (turn, mine, theirs, over) = s.get_game_state("a", &code).unwrap();
         assert!(turn && !over);
-        assert!(mine[0].starts_with("ss"));
+        assert!(mine[0].starts_with("sssss"));
         assert!(theirs[0].starts_with('h'));
         assert!(!theirs.iter().any(|row| row.contains('s')));
         let (turn_b, ..) = s.get_game_state("b", &code).unwrap();
@@ -422,34 +561,41 @@ mod tests {
     }
 
     #[test]
-    fn waiting_room_has_no_game_state_but_does_not_panic() {
+    fn no_game_state_before_start() {
         let mut s = Store::default();
         let code = s.add_room("a").unwrap();
-        assert_eq!(s.get_game_state("a", &code), Err(Error::NotInRoom));
+        assert_eq!(s.get_game_state("a", &code), Err(Error::NotStarted));
+        s.join_room("b", &code).unwrap();
+        assert_eq!(s.get_game_state("a", &code), Err(Error::NotStarted));
     }
 
     #[test]
-    fn reconnect_moves_seat_to_new_socket() {
+    fn reconnect_needs_the_secret_token() {
         let (mut s, code) = started();
+        let token = s.token_of("a").unwrap();
+        assert_eq!(token.len(), 32);
+        assert_ne!(token, s.token_of("b").unwrap());
         s.mark_abandoned("a");
-        s.update_sid("a", "a2");
+
+        // The socket id is not a credential; nor is the opponent's token.
+        assert_eq!(s.reconnect("a", "evil"), None);
+        let b_token = s.token_of("b").unwrap();
+        assert_eq!(s.reconnect(&b_token, "b"), Some(code.clone())); // b's own, harmless
+        assert_eq!(s.room_of("a"), Some(code.clone()));
+
+        assert_eq!(s.reconnect(&token, "a2"), Some(code.clone()));
         assert_eq!(s.room_of("a"), None);
-        assert_eq!(s.room_of("a2"), Some(code.clone()));
         assert!(!s.is_abandoned("a2"));
+        assert_eq!(s.token_of("a2"), Some(token)); // token survives the move
         assert!(s.attack("a2", (0, 0)).is_ok()); // keeps the turn
     }
 
     #[test]
-    fn abandoned_seat_can_be_taken_over() {
+    fn abandoned_seat_cannot_be_taken_with_room_code() {
         let (mut s, code) = started();
         s.mark_abandoned("b");
-        assert_eq!(
-            s.join_room("c", &code),
-            Err(Error::RoomFull(Some("b".into())))
-        );
-        s.update_sid("b", "c");
-        assert_eq!(s.room_of("c"), Some(code.clone()));
-        assert!(s.get_game_state("c", &code).is_ok());
+        assert_eq!(s.join_room("c", &code), Err(Error::RoomFull));
+        assert_eq!(s.room_of("c"), None);
     }
 
     #[test]
@@ -483,7 +629,7 @@ mod tests {
     }
 
     #[test]
-    fn room_cap() {
+    fn room_cap_evicts_fully_abandoned_rooms() {
         let mut s = Store::default();
         for i in 0..MAX_ROOMS {
             s.add_room(&format!("p{i}")).unwrap();
@@ -491,5 +637,13 @@ mod tests {
         assert_eq!(s.add_room("one-too-many"), Err(Error::TooManyRooms));
         // An existing creator re-creating doesn't count against the cap.
         assert!(s.add_room("p0").is_ok());
+
+        // Disconnected bots' rooms are cleared to make space; live ones stay.
+        for i in 1..MAX_ROOMS {
+            s.mark_abandoned(&format!("p{i}"));
+        }
+        assert!(s.add_room("newcomer").is_ok());
+        assert_eq!(s.rooms.len(), 2);
+        assert!(s.room_of("p0").is_some());
     }
 }

@@ -12,7 +12,17 @@ its original stack, deployed to Railway as one service. No database.
 - `app/` SvelteKit 5 static build (Tailwind + daisyUI). Socket client in
   `app/src/lib/state.svelte.ts` (dev → `ws://localhost:3000`, prod → same origin).
 - State is lost on restart/deploy (live games end). Abandoned seats are held
-  `ABANDONED_TTL` (3h) for reconnects, then pruned; `MAX_ROOMS` = 1000.
+  `ABANDONED_TTL` (3h) for reconnects, then pruned; `MAX_ROOMS` = 1000 (at the
+  cap, rooms whose players are all disconnected are evicted first).
+
+## Security model (2026-12-18 review)
+- Reconnect = per-seat secret token (128-bit, `session` event, sent only to that
+  socket; client keeps it in sessionStorage and sends it as `auth.session`).
+  Socket ids are broadcast to the room and are **never** credentials.
+- No seat takeover by room code. Closing the tab forfeits the seat (refresh is fine).
+- Server validates uploaded boards (`Board::is_valid_fleet`: 5,4,3,3,2, straight,
+  non-touching incl. diagonals — same rule as client placement) and only starts
+  a game when both valid boards are in. Don't log tokens.
 
 ## Run
 - `cargo test` — unit tests (green before commit). CI also runs clippy + fmt --check.

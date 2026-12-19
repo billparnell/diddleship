@@ -134,6 +134,55 @@ impl Board {
         self
     }
 
+    /// True if the board holds exactly the standard fleet (5, 4, 3, 3, 2),
+    /// each ship a straight line, no two ships touching (diagonals included),
+    /// and no cells other than empty or ship. Matches the client's placement.
+    pub fn is_valid_fleet(&self) -> bool {
+        if !self.iter().flatten().all(|&c| c == 'e' || c == 's') {
+            return false;
+        }
+        let mut seen = [[false; 10]; 10];
+        let mut lengths = Vec::new();
+        for i in 0..10 {
+            for j in 0..10 {
+                if self[i][j] != 's' || seen[i][j] {
+                    continue;
+                }
+                // Gather the ship with 8-way connectivity, so touching ships merge
+                // into one shape that fails the straight-line check below.
+                seen[i][j] = true;
+                let mut stack = vec![(i, j)];
+                let mut cells = Vec::new();
+                while let Some((x, y)) = stack.pop() {
+                    cells.push((x, y));
+                    for dx in -1i32..=1 {
+                        for dy in -1i32..=1 {
+                            let (tx, ty) = (x as i32 + dx, y as i32 + dy);
+                            if !(0..10).contains(&tx) || !(0..10).contains(&ty) {
+                                continue;
+                            }
+                            let (tx, ty) = (tx as usize, ty as usize);
+                            if self[tx][ty] == 's' && !seen[tx][ty] {
+                                seen[tx][ty] = true;
+                                stack.push((tx, ty));
+                            }
+                        }
+                    }
+                }
+                let same_row = cells.iter().all(|&(x, _)| x == cells[0].0);
+                let same_col = cells.iter().all(|&(_, y)| y == cells[0].1);
+                if !same_row && !same_col {
+                    return false;
+                }
+                lengths.push(cells.len());
+            }
+        }
+        lengths.sort_unstable();
+        let mut expected = Self::SHIPS.map(|n| n as usize).to_vec();
+        expected.sort_unstable();
+        lengths == expected
+    }
+
     pub fn is_game_over(&self) -> bool {
         !self.iter().any(|row| row.iter().any(|&cell| cell == 's'))
     }

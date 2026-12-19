@@ -9,10 +9,11 @@
 ## Next
 - [ ] Custom domain via Cloudflare (PLAYBOOK.md).
 - [ ] Rename in UI/README/Cargo — don't use "Battleship" publicly (Hasbro trademark).
-- [ ] `/security-review` before sharing publicly (room create/join is an open write endpoint, no throttling).
+- [x] `/security-review` + `/code-review` (2026-12-18) — findings fixed, see log.
+- [ ] No per-IP limit: bots that *stay connected* can still hold the 1000-room cap.
+      Fine for friends-and-family; revisit before wide sharing (Cloudflare rate rule?).
 - [ ] Review mobile tap targets on the boards (10×10 grid at 375px ≈ 33px cells).
-- [ ] Server trusts uploaded boards (no check on ship count/shape) — same as upstream.
-- [ ] Create/join failures (room cap, bad code) give no message in the UI — server only logs.
+- [ ] Create/join failures (room cap, bad code, room full) give no message in the UI — server only logs.
 - [ ] If an idle open tab keeps the service awake, disconnect the socket after a few minutes hidden.
 
 ## Railway deploy steps
@@ -32,3 +33,10 @@
   sqlx/migrations/compose. Added 3h abandoned-seat pruning and a 1000-room cap.
   Fixed upstream crashes (refresh while waiting, out-of-range shots, missing
   boards). 11 unit tests + 12-step socket e2e pass; server RSS ≈ 4 MB.
+- 2026-12-18 — Security/code review fixes: per-seat secret reconnect token
+  (socket ids were usable to hijack the opponent's seat and see their ships);
+  removed seat takeover by room code; server-side fleet validation; game starts
+  only with both boards (was: could start and hang); reconnect before start
+  re-runs setup; rematch clears old boards; room cap evicts fully-abandoned
+  rooms. 14 unit tests + 13-step socket e2e (incl. the attacks) pass.
+  Behavior change: closing the tab gives up your seat.

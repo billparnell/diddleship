@@ -17,12 +17,13 @@ export class State {
         const url = import.meta.env.DEV ? 'ws://localhost:3000' : window.location.origin;
         this.socket = io(url, {
             transports: ['websocket'],
-            auth: { session: sessionStorage.getItem('session') }
+            // A function, so automatic reconnects send the latest token.
+            auth: (cb) => cb({ session: sessionStorage.getItem('session') })
         });
 
-        this.socket.on('connect', () => {
-            console.log(this.socket.id);
-            sessionStorage.setItem('session', this.socket.id!);
+        // Secret token for our seat, sent only to us; proves it's us on reconnect.
+        this.socket.on('session', (token: string) => {
+            sessionStorage.setItem('session', token);
         });
 
         this.socket.on('update-room', ({ room, users }) => {
