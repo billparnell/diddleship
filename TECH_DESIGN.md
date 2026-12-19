@@ -47,7 +47,9 @@ Connect auth: `{ session: <seat token> }`.
 Server → client: `session(token)` (to that socket only), `update-room {room,
 users}`, `ready-state {room, you, opponent}` (sent to each player with their own
 flags, on create, join, reconnect, every ready/unready, and when the opponent
-leaves or drops), `placement-restore {board | null, ready}` (to a player who
+leaves or drops — a disconnected opponent is reported as **not ready**, the
+same test `try_start` uses, so the screen never says "both ready" while the
+game can't start), `placement-restore {board | null, ready}` (to a player who
 reconnects before the game starts), `turnover(socketId)`, `attacked {by, at,
 hit, sunk, game_over}`, `restore {turn, player, opponent, gameover}` (reconnect
 during/after a game). Join/create failures are only logged (no client message yet).
@@ -114,7 +116,7 @@ Tailwind 3 + daisyUI 4 (dark theme by default), lucide icons. Phase 0
 - `cargo test` — store and board rules (18 tests).
 - `node scripts/e2e.mjs [url]` — two real socket clients: game flow, reconnect,
   rematch, the Ready protocol (acks, unready, refresh restore), and the
-  three review attacks (22 steps). Run against `cargo run --release`
+  three review attacks (25 steps). Run against `cargo run --release`
   locally and against the live URL after a deploy.
 - `node scripts/ui-375.mjs [url] [dir]` — two-tab headless game at 375px with
   layout audit + screenshots (needs headless Chrome on port 9333).

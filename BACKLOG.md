@@ -5,7 +5,7 @@
   `PORT=3000`, Serverless; Cloudflare proxied). Game works end to end: socket
   e2e passes on the live site, and a headless-Chrome run at 375px played a game.
 - **Live build** includes the Diddleship rename (page title verified
-  2026-12-18). Unpushed: docs commits + Phase 0 (375px layout fixes — a
+  2026-12-18). Unpushed (code-reviewed 2026-12-19, finding fixed): docs commits + Phase 0 (375px layout fixes — a
   UI change; pushing redeploys) + Phase 1 (Ready protocol; safe to push alone —
   the interim client auto-readies, so play works exactly as before).
 - **Waiting on Bill:** (1) push `main`, then (Claude, next session) run
@@ -145,6 +145,12 @@ the layout (update its selectors when Phase 2 changes the setup screen).
    for memory dropping to zero when idle.
 
 ## Log
+- 2026-12-19 (wrap) — `/code-review` of Phases 0–1 found one bug, fixed:
+  `ready_state` reported a *disconnected* opponent as ready (only Leave
+  cleared it), so a waiting player would see "both ready" with no start.
+  Now dropped = not ready, back = ready again. 18 unit tests + 25-step local
+  e2e green; client untouched. Tree clean. Next: `/clear`, then `/next` →
+  Phase 2.
 - 2026-12-18 (wrap) — Phase 1 committed (`4573725`), unpushed. Tree clean,
   18 unit tests green. Nothing parked. Next: Phase 2. Shell note: `cargo` may
   not be on PATH in Claude's shell — use `~/.cargo/bin/cargo`.
