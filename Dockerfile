@@ -2,7 +2,7 @@
 # One image: builds the SvelteKit frontend and the Rust server, and the server
 # serves both the page and the socket.io endpoint. Used by Railway and compose.
 
-ARG RUST_VERSION=1.81.0
+ARG RUST_VERSION=1.100.1
 ARG APP_NAME=battleship
 
 ################################################################################
@@ -23,11 +23,8 @@ FROM rust:${RUST_VERSION}-alpine AS build
 ARG APP_NAME
 WORKDIR /app
 RUN apk add --no-cache clang lld musl-dev git
-ENV SQLX_OFFLINE=true
-COPY Cargo.toml Cargo.lock build.rs ./
+COPY Cargo.toml Cargo.lock ./
 COPY src ./src
-COPY migrations ./migrations
-COPY .sqlx ./.sqlx
 RUN cargo build --locked --release && cp ./target/release/$APP_NAME /bin/server
 
 ################################################################################

@@ -4,7 +4,7 @@ use axum::Json;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Board(pub [[char; 10]; 10]);
 
 impl From<Board> for Vec<String> {

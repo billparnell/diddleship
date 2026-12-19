@@ -1,28 +1,33 @@
 mod board;
 mod game;
 
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, Instant},
+};
+
 use axum::{
     http::{header, StatusCode, Uri},
     response::{IntoResponse, Response},
     Router,
 };
 use board::Board;
-use dotenv::dotenv;
 use futures_util::stream::StreamExt;
-use game::{
-    add_board, add_room, attack, delete_sid, get_game_state, get_room, join_room,
-    room_if_player_exists, start, to_delete_sid, update_sid, Error, ROOM_CODE_LENGTH,
-};
-
+use game::{Db, Error, GameState, Store, ROOM_CODE_LENGTH};
 use serde::Deserialize;
 use socketioxide::{
     extract::{Data, SocketRef, State},
     SocketIo,
 };
-use sqlx::PgPool;
-use std::path::PathBuf;
 use tokio::net::TcpListener;
 use tracing_subscriber::FmtSubscriber;
+
+/// Locks the store. Recovers from a poisoned lock rather than taking the server down.
+/// Keep the guard to one statement: never hold it across an `.await`.
+fn store(db: &Db) -> MutexGuard<'_, Store> {
+    db.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -31,18 +36,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_max_level(tracing::Level::INFO)
             .finish(),
     )?;
-    let _ = dotenv();
-    let url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set");
-    let pool = sqlx::postgres::PgPool::connect(&url).await?;
-    sqlx::migrate!("./migrations").run(&pool).await?;
-    sqlx::query("DELETE FROM players").execute(&pool).await?;
-    let (layer, io) = SocketIo::builder().with_state(pool).build_layer();
 
+    let db: Db = Arc::new(Mutex::new(Store::default()));
+
+    // Free seats abandoned for longer than game::ABANDONED_TTL.
+    let pruner = db.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(10 * 60));
+        loop {
+            tick.tick().await;
+            let pruned = store(&pruner).prune(Instant::now());
+            if pruned > 0 {
+                tracing::info!("Pruned {pruned} abandoned players");
+            }
+        }
+    });
+
+    let (layer, io) = SocketIo::builder().with_state(db).build_layer();
     io.ns("/", on_connect);
 
     let app = Router::new().fallback(static_files).layer(layer);
 
-    // Railway injects PORT; default to 3000 for local dev and docker compose.
+    // Railway injects PORT; default to 3000 for local dev.
     let port = std::env::var("PORT").unwrap_or_else(|_| "3000".to_string());
     let listener = TcpListener::bind(format!("0.0.0.0:{port}")).await?;
     println!("listening on {}", listener.local_addr()?);
@@ -96,189 +111,196 @@ struct AuthPayload {
     pub session: Option<String>,
 }
 
-async fn on_connect(socket: SocketRef, Data(auth): Data<AuthPayload>, pool: State<PgPool>) {
-    tracing::info!("Connected: {:?}", socket.id);
-    tracing::info!("Connected: {:?}", auth.session);
+fn emit_restore(socket: &SocketRef, (turn, player, opponent, gameover): GameState) {
+    let _ = socket.emit(
+        "restore",
+        serde_json::json!({"turn": turn, "player": player, "opponent": opponent, "gameover": gameover}),
+    );
+}
 
-    if let Some(sid) = auth.session {
-        update_sid(&sid, socket.id.as_str(), &pool).await.unwrap();
+async fn on_connect(socket: SocketRef, Data(auth): Data<AuthPayload>, State(db): State<Db>) {
+    tracing::info!("Connected: {:?} (session {:?})", socket.id, auth.session);
+
+    // A returning player (same tab, new socket) gets their seat back.
+    if let Some(old_sid) = auth.session {
         let sid = socket.id.as_str();
-        if let Some(room) = room_if_player_exists(sid, &pool).await.unwrap() {
-            let data = get_game_state(sid, &room, &pool).await.unwrap();
-            socket
-                .emit(
-                    "restore",
-                    serde_json::json!({"turn": data.0, "player": data.1, "opponent": data.2, "gameover": data.3}),
-                )
-                .unwrap();
-            socket.join(room.clone()).unwrap();
-            emit_update_room(
-                &socket,
-                &room,
-                socket.within(room.clone()).sockets().unwrap().len(),
-            );
+        let restored = {
+            let mut s = store(&db);
+            s.update_sid(&old_sid, sid);
+            s.room_of(sid)
+                .map(|room| (s.get_game_state(sid, &room), room))
+        };
+        if let Some((state, room)) = restored {
+            // No game state yet (e.g. still waiting for an opponent) is fine:
+            // rejoining the room below puts them back on the waiting screen.
+            match state {
+                Ok(state) => emit_restore(&socket, state),
+                Err(e) => tracing::info!("No state to restore: {e}"),
+            }
+            let _ = socket.join(room.clone());
+            emit_update_room(&socket, &room);
         }
     }
 
     socket.on(
         "create",
-        |socket: SocketRef, pool: State<PgPool>| async move {
-            if !socket.rooms().unwrap().is_empty() {
-                socket
-                    .emit("created-room", socket.rooms().unwrap().first())
-                    .unwrap();
-                println!("{} Already in a room", socket.id);
+        |socket: SocketRef, State(db): State<Db>| async move {
+            if let Some(room) = socket.rooms().unwrap_or_default().first() {
+                let _ = socket.emit("created-room", room);
+                tracing::info!("{} already in a room", socket.id);
                 return;
             }
-
-            let room = match add_room(socket.id, &pool).await {
+            let room = match store(&db).add_room(socket.id.as_str()) {
+                Ok(code) => code,
                 Err(e) => {
-                    tracing::error!("{:?}", e);
+                    tracing::error!("Create failed: {e}");
                     return;
                 }
-                Ok(c) => c,
             };
-
-            tracing::info!("Creating room: {:?}", room);
-            socket.leave_all().unwrap();
-            socket.join(room.clone()).unwrap();
-            emit_update_room(
-                &socket,
-                &room,
-                socket.within(room.clone()).sockets().unwrap().len(),
-            );
+            tracing::info!("Creating room: {room}");
+            let _ = socket.leave_all();
+            let _ = socket.join(room.clone());
+            emit_update_room(&socket, &room);
         },
     );
 
     socket.on(
         "join",
-        |socket: SocketRef, Data::<String>(room), pool: State<PgPool>| async move {
+        |socket: SocketRef, Data::<String>(room), State(db): State<Db>| async move {
             if room.len() != ROOM_CODE_LENGTH {
                 return;
             }
-            tracing::info!("Joining room: {:?}", room);
-            let room_error = join_room(socket.id, room.clone(), &pool).await;
-            if let Err(e) = &room_error {
-                if let Error::RoomFull(Some(player)) = &e {
-                    tracing::warn!("{:?}", e);
-                    update_sid(player, socket.id.as_str(), &pool).await.unwrap();
-                    let data = get_game_state(socket.id.as_str(), &room, &pool).await.unwrap();
-                    socket
-                        .emit(
-                            "restore",
-                            serde_json::json!({"turn": data.0, "player": data.1, "opponent": data.2, "gameover": data.3}),
-                        )
-                        .unwrap();
+            let room = room.to_uppercase();
+            tracing::info!("Joining room: {room}");
+            let sid = socket.id.as_str();
+            let joined = store(&db).join_room(sid, &room);
+            if let Err(e) = &joined {
+                if let Error::RoomFull(Some(player)) = e {
+                    // Take over a seat whose player disconnected.
+                    tracing::warn!("{e}");
+                    let state = {
+                        let mut s = store(&db);
+                        s.update_sid(player, sid);
+                        s.get_game_state(sid, &room)
+                    };
+                    match state {
+                        Ok(state) => emit_restore(&socket, state),
+                        Err(e) => tracing::warn!("Takeover without state: {e}"),
+                    }
                 } else {
-                    tracing::error!("{:?}", e);
+                    tracing::error!("Join failed: {e}");
                     return;
                 }
             }
-            socket.leave_all().unwrap();
-            socket.join(room.clone()).unwrap();
+            let _ = socket.leave_all();
+            let _ = socket.join(room.clone());
+            let users = emit_update_room(&socket, &room);
 
-            let users = socket.within(room.clone()).sockets().unwrap().len();
-            emit_update_room(&socket, &room, users);
-
-            if users != 2 || room_error.is_err() {
+            if users != 2 || joined.is_err() {
                 return;
             }
-            let ack_stream = socket
+            let Ok(ack_stream) = socket
                 .within(room.clone())
                 .emit_with_ack::<Vec<Board>>("upload", ())
-                .unwrap();
+            else {
+                tracing::error!("Could not request boards");
+                return;
+            };
             ack_stream
                 .for_each(|(id, ack)| {
-                    let pool = pool.clone();
+                    let db = db.clone();
                     async move {
                         match ack {
-                            Ok(mut ack) => {
-                                if let Err(e) = add_board(id, ack.data.pop().unwrap(), &pool).await
-                                {
-                                    tracing::error!("{:?}", e);
+                            Ok(mut ack) => match ack.data.pop() {
+                                Some(board) => {
+                                    if let Err(e) = store(&db).add_board(id.as_str(), board) {
+                                        tracing::error!("{e}");
+                                    }
                                 }
-                            }
-                            Err(err) => tracing::error!("Ack error, {}", err),
+                                None => tracing::error!("Empty board upload from {id}"),
+                            },
+                            Err(err) => tracing::error!("Ack error, {err}"),
                         }
                     }
                 })
                 .await;
-            if let Err(e) = start(socket.id, room.clone(), &pool).await {
-                tracing::error!("{:?}", e);
+            if let Err(e) = store(&db).start(sid, &room) {
+                tracing::error!("Start failed: {e}");
                 return;
             }
             tracing::info!("Game started");
-            socket
-                .within(room.clone())
-                .emit("turnover", socket.id)
-                .unwrap();
+            let _ = socket.within(room).emit("turnover", socket.id);
         },
     );
 
     socket.on(
         "attack",
-        |socket: SocketRef, Data::<[usize; 2]>([i, j]), pool: State<PgPool>| async move {
-            let (hit, sunk, game_over) = match attack(socket.id, (i, j), &pool).await {
+        |socket: SocketRef, Data::<[usize; 2]>([i, j]), State(db): State<Db>| async move {
+            let (hit, sunk, game_over) = match store(&db).attack(socket.id.as_str(), (i, j)) {
                 Ok(res) => res,
                 Err(e) => {
-                    tracing::error!("{:?}", e);
+                    tracing::error!("Attack failed: {e}");
                     return;
                 }
             };
-            tracing::info!("Attacking at: ({}, {}), result: {:?}", i, j, hit);
-            socket
-                .within(socket.rooms().unwrap().first().unwrap().clone())
-                .emit(
-                    "attacked",
-                    serde_json::json!({"by": socket.id.as_str(), "at": [i, j], "hit": hit, "sunk": sunk, "game_over": game_over}),
-                )
-                .unwrap();
+            tracing::info!("Attacking at: ({i}, {j}), hit: {hit}");
+            let Some(room) = socket.rooms().unwrap_or_default().first().cloned() else {
+                return;
+            };
+            let _ = socket.within(room).emit(
+                "attacked",
+                serde_json::json!({"by": socket.id.as_str(), "at": [i, j], "hit": hit, "sunk": sunk, "game_over": game_over}),
+            );
         },
     );
 
     socket.on(
         "leave",
-        |socket: SocketRef, pool: State<PgPool>| async move {
-            tracing::info!("Leaving Rooms: {:?}", socket.id);
-            leave_and_inform(&socket, &pool, true).await;
+        |socket: SocketRef, State(db): State<Db>| async move {
+            tracing::info!("Leaving rooms: {:?}", socket.id);
+            leave_and_inform(&socket, &db, true);
         },
     );
 
-    socket.on_disconnect(|socket: SocketRef, pool: State<PgPool>| async move {
+    socket.on_disconnect(|socket: SocketRef, State(db): State<Db>| async move {
         tracing::info!("Disconnecting: {:?}", socket.id);
-        leave_and_inform(&socket, &pool, false).await;
+        leave_and_inform(&socket, &db, false);
     });
 }
 
-async fn leave_and_inform(socket: &SocketRef, pool: &PgPool, delete: bool) {
+/// `delete` = explicit leave (seat freed now); otherwise a disconnect, which
+/// holds the seat for reconnecting.
+fn leave_and_inform(socket: &SocketRef, db: &Db, delete: bool) {
+    let sid = socket.id.as_str();
     let room = socket
         .rooms()
-        .unwrap()
+        .unwrap_or_default()
         .first()
-        .map(|s| s.to_string())
-        .or(get_room(socket.id, pool).await.unwrap());
+        .map(|r| r.to_string())
+        .or_else(|| store(db).room_of(sid));
     let Some(room) = room else {
         return;
     };
-    let ops = socket.within(room.clone());
-    socket.leave_all().unwrap();
-    emit_update_room(socket, &room.to_string(), ops.sockets().unwrap().len());
-    let sid = socket.id.as_str();
-    if let Err(e) = if delete {
-        delete_sid(sid, pool).await
+    let _ = socket.leave_all();
+    emit_update_room(socket, &room);
+    let mut s = store(db);
+    if delete {
+        s.delete_sid(sid);
     } else {
-        to_delete_sid(sid, pool).await
-    } {
-        tracing::error!("{:?}", e);
+        s.mark_abandoned(sid);
     }
 }
 
-fn emit_update_room(socket: &SocketRef, room: &String, users: usize) {
-    socket
-        .within(room.clone())
-        .emit(
-            "update-room",
-            serde_json::json!({"room": &room, "users": users}),
-        )
-        .unwrap();
+/// Tells everyone in the room how many players are connected; returns that count.
+fn emit_update_room(socket: &SocketRef, room: &str) -> usize {
+    let users = socket
+        .within(room.to_string())
+        .sockets()
+        .map(|s| s.len())
+        .unwrap_or(0);
+    let _ = socket.within(room.to_string()).emit(
+        "update-room",
+        serde_json::json!({"room": room, "users": users}),
+    );
+    users
 }

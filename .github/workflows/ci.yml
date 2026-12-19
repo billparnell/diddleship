@@ -8,7 +8,6 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  SQLX_OFFLINE: true
 
 jobs:
   backend:
@@ -18,6 +17,8 @@ jobs:
     - uses: Swatinem/rust-cache@v2
     - name: cargo-check
       run: cargo check
+    - name: cargo-test
+      run: cargo test
     - name: cargo-clippy
       run: cargo clippy
     - name: cargo-fmt
