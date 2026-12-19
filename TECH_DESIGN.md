@@ -80,6 +80,11 @@ Tailwind 3 + daisyUI 4 (dark theme by default), lucide icons. Phase 0
   "Their turn" / "Game over".
 - Known quirk: daisyUI's button-pop animation briefly scales buttons to 95%,
   so a measurement right after a render can read 53px. Not a real shortfall.
+- Auto-marked misses (upstream): after a hit, the 4 diagonal neighbours are
+  set to miss, because the fleet rule forbids ships touching even at corners.
+  After a sink, the ring around the ship is set to miss too. Server:
+  `Board::mark_redundant` (restore); client: `attacked` handler. They render
+  the same as real misses — open question in BACKLOG.md ("Also open").
 - Not yet tokenized: colours are daisyUI theme classes, no `theme.css`.
 
 ## Testing
@@ -87,5 +92,7 @@ Tailwind 3 + daisyUI 4 (dark theme by default), lucide icons. Phase 0
 - `node scripts/e2e.mjs [url]` — two real socket clients: game flow, reconnect,
   rematch, and the three review attacks. Run against `cargo run --release`
   locally and against the live URL after a deploy.
+- `node scripts/ui-375.mjs [url] [dir]` — two-tab headless game at 375px with
+  layout audit + screenshots (needs headless Chrome on port 9333).
 - UI at 375px without the Chrome extension: headless Chrome over DevTools,
   per PLAYBOOK "Verifying without the Chrome extension".

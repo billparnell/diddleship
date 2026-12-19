@@ -38,3 +38,5 @@ its original stack, deployed to Railway as one service. No database.
 - `BACKLOG.md` — current phases (top unchecked = next task), deploy steps, log.
 - `scripts/e2e.mjs` — two-player socket test: `node scripts/e2e.mjs [url]`
   (start the server first: `cargo run --release` after `cd app && npm run build`).
+- `scripts/ui-375.mjs` — two-tab headless-Chrome game at 375px with layout
+  audit: `node scripts/ui-375.mjs [url] [screenshot-dir]` (Chrome on port 9333).

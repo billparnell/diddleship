@@ -11,6 +11,8 @@
   (2) Railway → diddleship → Metrics, confirm memory drops to zero when idle
   (Serverless); (3) a real game on two phones.
 - **Next task:** Phase 1 below (server Ready protocol). Phase 0 is done.
+- **Open question for Bill:** the auto-marked squares around hits (see
+  "Also open"). Keep, restyle, or turn off? Answer before Phase 2.
 
 
 ## Now
@@ -19,7 +21,9 @@ Do one phase per session, in order. Each ends green (`cargo test`,
 then commit. Check UI at 375px — headless Chrome works without the extension
 (PLAYBOOK "Verifying without the Chrome extension"); a working driver script
 pattern: two CDP targets, `Emulation.setDeviceMetricsOverride` 375×812, click
-"Create Room" in one, type the code + "Join Room" in the other.
+"Create Room" in one, type the code + "Join Room" in the other. Ready-made:
+`node scripts/ui-375.mjs [url] [screenshot-dir]` plays a full game and audits
+the layout (update its selectors when Phase 2 changes the setup screen).
 
 - [x] **Phase 0 — 375px layout fixes** — done 2026-12-18, see log (found 2026-12-18 by headless Chrome on
   the live site; `app/src/routes/+page.svelte`, `app/src/lib/*.svelte`)
@@ -105,6 +109,18 @@ pattern: two CDP targets, `Emulation.setDeviceMetricsOverride` 375×812, click
       Chrome, live site); findings became Phase 0.
 - [ ] Serverless: confirm memory hits zero when idle (service → Metrics).
 - [ ] Play a full game on two real devices against the live site.
+- [ ] **Decide: auto-marked squares around a hit** (Bill asked 2026-12-18 why
+      purple squares appear diagonally after a hit). It's upstream behavior on
+      purpose: ships can't touch, not even corner to corner, so the 4 diagonal
+      squares next to any hit can't hold a ship. The game marks them as misses
+      to save you wasted shots. When a ship sinks, the squares right next to it
+      get marked too. Code: `mark_redundant` in `src/board.rs` (on reconnect)
+      and the `attacked` handler in `app/src/lib/state.svelte.ts` (live). The
+      confusing part is that they look identical to a real miss. Options:
+      (a) keep, but give them a lighter "can't be here" look than a real miss;
+      (b) turn it off so only your actual shots show; (c) leave as is. Leaning
+      (a): it helps but stops looking like a shot you didn't take. Client-only
+      for (a)/(b), and it needs a separate cell type, e.g. `'x'`.
 
 ## Next
 - [x] Live at https://diddleship.parnellprojects.com (2026-12-18) — proxied (`server: cloudflare`, `cf-ray`); 13-step socket e2e passes against it.
@@ -126,6 +142,9 @@ pattern: two CDP targets, `Emulation.setDeviceMetricsOverride` 375×812, click
    for memory dropping to zero when idle.
 
 ## Log
+- 2026-12-18 (wrap) — Phase 0 committed (`6487132`), unpushed. Saved the
+  375px two-tab driver as `scripts/ui-375.mjs`. Logged the "auto-marked
+  squares" question for Bill. 14 unit tests green.
 - 2026-12-18 — Phase 0 done: top row stacks at 375px (Leave always
   reachable), 56px controls, 18px body text, opponent's board on top during
   play, "Your turn — tap a square to fire" / "Their turn" / "Game over",
