@@ -7,7 +7,7 @@
 - [ ] Play a full game on two devices against the Railway URL.
 
 ## Next
-- [ ] Custom domain via Cloudflare (PLAYBOOK.md).
+- [ ] Custom domain `diddleship.parnellprojects.com` (Cloudflare CNAME, proxied; SSL Full (strict)). No code change needed — no host allowlist, socket uses same origin. Verify with `curl -sI https://diddleship.parnellprojects.com | grep -i "server\|cf-ray"`.
 - [ ] Rename in UI/README/Cargo — don't use "Battleship" publicly (Hasbro trademark).
 - [x] `/security-review` + `/code-review` (2026-12-18) — findings fixed, see log.
 - [ ] No per-IP limit: bots that *stay connected* can still hold the 1000-room cap.
