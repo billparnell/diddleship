@@ -3,7 +3,7 @@
 # serves both the page and the socket.io endpoint. Used by Railway and compose.
 
 ARG RUST_VERSION=1.100.1
-ARG APP_NAME=battleship
+ARG APP_NAME=diddleship
 
 ################################################################################
 # Frontend: static SvelteKit build -> /app/build

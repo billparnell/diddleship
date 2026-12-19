@@ -1,6 +1,6 @@
-# Battleship Online
+# Diddleship Online
 
-Play the classic game of Battleship against your friends online! Each player will take turns guessing the location of the other player's ships. The first player to sink all of the other player's ships wins!
+Play Diddleship against your friends online! Each player will take turns guessing the location of the other player's ships. The first player to sink all of the other player's ships wins!
 
 Dark mode             |  Light mode
 :-------------------------:|:-------------------------:

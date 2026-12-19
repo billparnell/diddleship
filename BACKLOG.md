@@ -8,7 +8,7 @@
 
 ## Next
 - [x] Live at https://diddleship.parnellprojects.com (2026-12-18) — proxied (`server: cloudflare`, `cf-ray`); 13-step socket e2e passes against it.
-- [ ] Rename in UI/README/Cargo — don't use "Battleship" publicly (Hasbro trademark).
+- [x] Renamed to Diddleship in UI, page title, README, Cargo and Dockerfile (2026-12-18).
 - [x] `/security-review` + `/code-review` (2026-12-18) — findings fixed, see log.
 - [ ] No per-IP limit: bots that *stay connected* can still hold the 1000-room cap.
       Fine for friends-and-family; revisit before wide sharing (Cloudflare rate rule?).

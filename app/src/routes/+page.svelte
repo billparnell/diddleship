@@ -102,7 +102,7 @@
 		</main>
 
 		<footer class="mt-8 text-center text-gray-500">
-			<p>&copy; 2024 Battleship Online. All rights reserved.</p>
+			<p>&copy; 2024 Diddleship Online. All rights reserved.</p>
 		</footer>
 	</div>
 </div>
