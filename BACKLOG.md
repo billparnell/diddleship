@@ -3,11 +3,11 @@
 ## Now
 - [ ] Browser check of the UI at 375px (two tabs) — blocked 2026-12-18: Chrome
       extension not connected. Server side already verified (unit + socket e2e).
-- [ ] First Railway deploy (steps below), then turn on Serverless.
+- [x] First Railway deploy (2026-12-18). Serverless: confirm memory hits zero when idle (Metrics tab).
 - [ ] Play a full game on two devices against the Railway URL.
 
 ## Next
-- [ ] Custom domain `diddleship.parnellprojects.com` (Cloudflare CNAME, proxied; SSL Full (strict)). No code change needed — no host allowlist, socket uses same origin. Verify with `curl -sI https://diddleship.parnellprojects.com | grep -i "server\|cf-ray"`.
+- [x] Live at https://diddleship.parnellprojects.com (2026-12-18) — proxied (`server: cloudflare`, `cf-ray`); 13-step socket e2e passes against it.
 - [ ] Rename in UI/README/Cargo — don't use "Battleship" publicly (Hasbro trademark).
 - [x] `/security-review` + `/code-review` (2026-12-18) — findings fixed, see log.
 - [ ] No per-IP limit: bots that *stay connected* can still hold the 1000-room cap.
@@ -40,3 +40,6 @@
   re-runs setup; rematch clears old boards; room cap evicts fully-abandoned
   rooms. 14 unit tests + 13-step socket e2e (incl. the attacks) pass.
   Behavior change: closing the tab gives up your seat.
+- 2026-12-18 — Deployed to Railway (Dockerfile, PORT=3000, Serverless) and
+  attached diddleship.parnellprojects.com via Cloudflare (proxied). Socket e2e
+  green on the live domain. UI not yet eyeballed at 375px.
