@@ -1,5 +1,5 @@
-// Two-player socket test: game flow, reconnect, rematch, and the 2026-12-18
-// security-review attacks. Plays real games against a running server.
+// Two-player socket test: Ready protocol, game flow, reconnect, rematch, and
+// the 2026-12-18 security-review attacks. Plays real games against a running server.
 import { createRequire } from 'module';
 // Usage: node scripts/e2e.mjs [url]   (default http://localhost:3000; needs app/node_modules)
 const require = createRequire(new URL('../app/', import.meta.url).pathname);
@@ -13,13 +13,40 @@ const once = (s, ev, ms = 2000) => new Promise((res, rej) => {
 const CELLS = [[0,5],[2,4],[4,3],[6,3],[8,2]].flatMap(([r,n]) => [...Array(n).keys()].map(c => [r,c]));
 const fleet = () => { const b = Array.from({length:10}, () => Array(10).fill('e')); for (const [i,j] of CELLS) b[i][j]='s'; return b; };
 const empty = () => Array.from({length:10}, () => Array(10).fill('e'));
-const connect = (session=null, board=fleet) => new Promise(r => {
+// auto: send `ready` with board() whenever the server says we aren't ready
+// (what the interim client does); otherwise the test drives ready/unready.
+const connect = (session=null, board=fleet, auto=true) => new Promise(r => {
   const s = io(SERVER, {transports:['websocket'], auth:{session}, forceNew:true});
   s.token = null; s.on('session', t => s.token = t);
-  s.on('upload', (_, cb) => cb(board())); s.on('connect', () => r(s));
+  s.acks = []; s.readyState = null;
+  s.on('ready-state', st => { s.readyState = st; if (auto && !st.you) s.emit('ready', board(), a => s.acks.push(a)); });
+  s.on('connect', () => r(s));
 });
+const ack = (s, ev, ...args) => s.timeout(2000).emitWithAck(ev, ...args).catch(() => null);
 let fails = 0; const check = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++; };
 const all = [];
+
+// Ready protocol, driven by hand
+const G = await connect(null, fleet, false); all.push(G);
+G.emit('create'); const { room: rg } = await once(G, 'update-room');
+let a = await ack(G, 'ready', fleet());
+check(a && a.ok === true, 'ready with a valid board acks {ok: true} (alone in room)');
+const H = await connect(null, fleet, false); all.push(H);
+const hState = once(H, 'ready-state'); H.emit('join', rg); let hs = await hState;
+check(hs.room === rg && hs.you === false && hs.opponent === true, 'joiner gets ready-state: you=false, opponent=true');
+a = await ack(H, 'ready', empty());
+check(a && a.ok === false && typeof a.error === 'string' && a.error.length > 0, 'invalid board acks {ok: false, error}');
+a = await ack(H, 'ready', 'junk');
+check(a && a.ok === false, 'malformed board acks {ok: false}');
+const gUn = once(H, 'ready-state'); a = await ack(G, 'unready'); hs = await gUn;
+check(a && a.ok && hs.opponent === false, 'unready acks ok and tells the opponent');
+let early = once(G, 'turnover', 500).catch(() => null);
+await ack(H, 'ready', fleet());
+check(!(await early), 'no start while one player is not ready');
+const go = once(G, 'turnover'); await ack(G, 'ready', fleet());
+check((await go.catch(() => null)) === H.id, 'both ready: game starts, joiner moves first');
+a = await ack(G, 'unready');
+check(a && a.ok === false, 'unready refused once the game has started');
 
 // Normal game
 const A = await connect(); all.push(A);
@@ -63,15 +90,16 @@ const C = await connect(); all.push(C);
 C.emit('create'); const { room: r2 } = await once(C, 'update-room');
 const cheat = await connect(null, empty); all.push(cheat);
 const started = once(C, 'turnover', 1000).catch(() => null); cheat.emit('join', r2);
-check(!(await started), 'invalid (empty) board: game does not start');
+check(!(await started) && cheat.acks.some(x => x && x.ok === false), 'invalid (empty) board: refused, game does not start');
 
 // Refresh while waiting, then opponent joins -> game starts
 const D = await connect(); all.push(D);
 D.emit('create'); const { room: r3 } = await once(D, 'update-room'); await wait(50);
 const dTok = D.token; D.disconnect(); await wait(150);
 const D2 = await connect(dTok); all.push(D2);
-const u = await once(D2, 'update-room').catch(() => null);
+const [u, pr] = await Promise.all([once(D2, 'update-room').catch(() => null), once(D2, 'placement-restore').catch(() => null)]);
 check(u && u.room === r3, 'refresh while waiting returns to same room');
+check(pr && pr.ready === true && pr.board && pr.board[0] === 'ssssseeeee', 'refresh while waiting restores board + ready');
 const E = await connect(); all.push(E);
 const st = once(D2, 'turnover').catch(() => null); E.emit('join', r3);
 check(!!(await st), 'opponent joins after refresh; game starts');

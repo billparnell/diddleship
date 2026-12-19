@@ -6,11 +6,12 @@
   e2e passes on the live site, and a headless-Chrome run at 375px played a game.
 - **Live build** includes the Diddleship rename (page title verified
   2026-12-18). Unpushed: docs commits + Phase 0 (375px layout fixes — a
-  UI change; pushing redeploys).
+  UI change; pushing redeploys) + Phase 1 (Ready protocol; safe to push alone —
+  the interim client auto-readies, so play works exactly as before).
 - **Waiting on Bill:** (1) push `main`;
   (2) Railway → diddleship → Metrics, confirm memory drops to zero when idle
   (Serverless); (3) a real game on two phones.
-- **Next task:** Phase 1 below (server Ready protocol). Phase 0 is done.
+- **Next task:** Phase 2 below (client placement + Ready button). Phases 0–1 done.
 
 
 ## Now
@@ -42,7 +43,8 @@ the layout (update its selectors when Phase 2 changes the setup screen).
 
 **Placement + Ready** (decided 2026-12-18, see PRODUCT_BRIEF.md):
 
-- [ ] **Phase 1 — Server: Ready protocol** (`src/game.rs`, `src/main.rs`)
+- [x] **Phase 1 — Server: Ready protocol** — done 2026-12-18, see log and
+  TECH_DESIGN "Socket protocol" (`src/game.rs`, `src/main.rs`)
   - Replace the server-initiated `upload` ack (`begin_game`) with a client
     `ready` event carrying the board, answered by a socket.io ack
     `{ok: true}` or `{ok: false, error: "<plain words>"}` (e.g. invalid fleet).
@@ -74,6 +76,12 @@ the layout (update its selectors when Phase 2 changes the setup screen).
   - Status line in plain words: "Place your ships, then tap Ready" /
     "Waiting for your friend to get ready" / "Your turn" / "Their turn".
   - Rematch starts from your previous layout.
+  - Remove the interim auto-ready in `state.svelte.ts` (`ready-state`
+    handler) — the button replaces it. Use `ready`/`opponentReady` (already
+    `$state`) and `placement-restore` (board may be null) for the status line.
+  - Fix while here: `phase = this.turn ? …` treats -1 as truthy (see log).
+  - The 375px audit measures the `h-14` buttons (Create/Join/Leave/copy) at
+    53px, not 56 — check why when the new buttons go in.
 - [ ] **Phase 3 — Verify + ship.** Drive it at 375px with two tabs (Chrome
   extension, or headless Chrome per PLAYBOOK): place,
   turn, refuse a bad spot, Ready/Change ships, full game, refresh mid-setup,
@@ -134,6 +142,15 @@ the layout (update its selectors when Phase 2 changes the setup screen).
    for memory dropping to zero when idle.
 
 ## Log
+- 2026-12-18 — Phase 1 done: Ready protocol on the server. `ready(board)` /
+  `unready` with `{ok}` / `{ok:false,error}` acks, `ready-state {room, you,
+  opponent}` per player, `placement-restore` on refresh before the start,
+  `Store::try_start` (both seated, connected, ready; seat 2 first). Removed
+  the server-initiated `upload`. Rematch clears ready flags. Interim client
+  auto-readies so play is unchanged until Phase 2. Fixed a clippy lint in
+  `board.rs` (new Rust's `manual_contains`, would have failed CI). Verified:
+  18 unit tests, clippy, fmt, svelte-check, build, 22-step local socket e2e,
+  two-tab headless game at 375px (no console errors, no sideways scroll).
 - 2026-12-18 — Decided: keep the auto-marked misses around hits unchanged.
 - 2026-12-18 (wrap) — Phase 0 committed (`6487132`), unpushed. Saved the
   375px two-tab driver as `scripts/ui-375.mjs`. Logged the "auto-marked

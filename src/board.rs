@@ -184,7 +184,7 @@ impl Board {
     }
 
     pub fn is_game_over(&self) -> bool {
-        !self.iter().any(|row| row.iter().any(|&cell| cell == 's'))
+        !self.iter().any(|row| row.contains(&'s'))
     }
 
     // fn validate_syntax(&self) -> bool {

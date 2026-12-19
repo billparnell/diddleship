@@ -10,6 +10,8 @@ export class State {
     users = $state(0);
     room = $state('');
     turn = $state(-1); // -1 not my turn, 0 might be, 1 is
+    ready = $state(false); // our ships are locked in
+    opponentReady = $state(false);
     socket: Socket;
 
     constructor() {
@@ -31,13 +33,25 @@ export class State {
             this.room = room;
             this.users = users;
         });
-        this.socket.on('upload', (_, callback) => {
+        // Interim (until Phase 2's Ready button): whenever the server says we
+        // aren't ready before a game, lock in the current layout right away.
+        this.socket.on('ready-state', ({ you, opponent }: { you: boolean, opponent: boolean }) => {
+            this.ready = you;
+            this.opponentReady = opponent;
+            if (you || !(this.phase == 'waiting' || this.phase == 'gameover')) return;
             if (this.phase == 'gameover') {
                 this.playerBoard.randomize();
                 this.opponentBoard = new Board(true);
                 this.phase = 'waiting';
             }
-            callback(this.playerBoard.board);
+            this.socket.emit('ready', this.playerBoard.board, (res: { ok: boolean, error?: string }) => {
+                if (!res.ok) console.warn('Ready refused:', res.error);
+            });
+        });
+        // Refreshed before the game started: the server gives back our layout.
+        this.socket.on('placement-restore', ({ board, ready }: { board: string[] | null, ready: boolean }) => {
+            if (board) this.playerBoard.board = board.map((s) => s.split('').map(c => c as CellType));
+            this.ready = ready;
         });
         this.socket.on('turnover', (id) => {
             this.turn = (id == this.socket.id) ? 1 : -1;

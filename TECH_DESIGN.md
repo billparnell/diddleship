@@ -38,17 +38,39 @@ Limits: `ABANDONED_TTL` = 3h (disconnected seats held for reconnect, then
 pruned every 10 min); `MAX_ROOMS` = 1000 (at the cap, rooms whose players have
 all disconnected are evicted first).
 
-## Socket protocol (current — Phase 1 of the backlog replaces `upload`)
-Client → server: `create`, `join(code)`, `attack([i, j])`, `leave`.
+## Socket protocol (Ready protocol, Phase 1 — 2026-12-18)
+Client → server: `create`, `join(code)`, `attack([i, j])`, `leave`,
+`ready(board)` and `unready`. Both `ready`/`unready` take a socket.io ack and get
+`{ok: true}` or `{ok: false, error: "<plain words>"}` (`game::Error::plain`).
 Connect auth: `{ session: <seat token> }`.
+
 Server → client: `session(token)` (to that socket only), `update-room {room,
-users}`, `upload` (ack: board) when two players are in, `turnover(socketId)`,
-`attacked {by, at, hit, sunk, game_over}`, `restore {turn, player, opponent,
-gameover}`. Join/create failures are only logged (no client message yet).
+users}`, `ready-state {room, you, opponent}` (sent to each player with their own
+flags, on create, join, reconnect, every ready/unready, and when the opponent
+leaves or drops), `placement-restore {board | null, ready}` (to a player who
+reconnects before the game starts), `turnover(socketId)`, `attacked {by, at,
+hit, sunk, game_over}`, `restore {turn, player, opponent, gameover}` (reconnect
+during/after a game). Join/create failures are only logged (no client message yet).
+
+**Start rule** (`Store::try_start`, checked after every ready change and on
+reconnect): both seats filled, both players connected (not abandoned), both
+ready with a valid board, status Waiting. Seat 2 (the joiner) moves first.
+`ready` is allowed alone in a room (Ready while waiting for your friend).
+`unready` keeps the stored board so a refresh mid-edit restores the layout;
+both are refused with "The game has already started." once play begins.
+
+Why per-player `{you, opponent}` rather than a seat array: the client doesn't
+know its seat number and socket ids are the only other handle, so this needs no
+extra client bookkeeping.
+
+**Interim client (until Phase 2):** `state.svelte.ts` answers every
+`ready-state` with `you: false` (while waiting or after a game) by sending
+`ready` with its random board, so the game still starts on join as before.
+Phase 2 replaces that with the Ready button.
 
 Rules: a hit keeps the turn, a miss passes it; the joiner moves first; the game
 ends when a fleet is gone; rejoining a finished room you were in = rematch
-(boards cleared, status back to waiting).
+(boards **and ready flags** cleared, status back to waiting).
 
 ## Security model (from the 2026-12-18 review)
 - **Seat token, not socket id.** Each seat gets a 128-bit random token
@@ -60,7 +82,7 @@ ends when a fleet is gone; rejoining a finished room you were in = rematch
 - **Board validation** (`Board::is_valid_fleet`): exactly 5,4,3,3,2; straight;
   no touching including diagonals; only `e`/`s` cells. Same rule as the
   client's placement (`isOverlapping`), checked by a 1000-board test.
-- A game starts only when both boards are stored. Tokens are never logged.
+- A game starts only when both players are ready with validated boards. Tokens are never logged.
 - Not covered: per-IP limits (bots that stay connected can hold the room cap).
 
 ## Visual system (inherited Tailwind/daisyUI, aligned to house rules at 375px)
@@ -89,9 +111,10 @@ Tailwind 3 + daisyUI 4 (dark theme by default), lucide icons. Phase 0
 - Not yet tokenized: colours are daisyUI theme classes, no `theme.css`.
 
 ## Testing
-- `cargo test` — store and board rules (14 tests).
+- `cargo test` — store and board rules (18 tests).
 - `node scripts/e2e.mjs [url]` — two real socket clients: game flow, reconnect,
-  rematch, and the three review attacks. Run against `cargo run --release`
+  rematch, the Ready protocol (acks, unready, refresh restore), and the
+  three review attacks (22 steps). Run against `cargo run --release`
   locally and against the live URL after a deploy.
 - `node scripts/ui-375.mjs [url] [dir]` — two-tab headless game at 375px with
   layout audit + screenshots (needs headless Chrome on port 9333).

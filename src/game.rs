@@ -42,12 +42,26 @@ pub enum Error {
     InvalidBoard,
     #[error("Game not started")]
     NotStarted,
+    #[error("Game already started")]
+    AlreadyStarted,
     #[error("Invalid Move")]
     InvalidMove,
     #[error("Code Generation Limit Reached")]
     CodeGenerationLimitReached,
     #[error("Too many rooms")]
     TooManyRooms,
+}
+
+impl Error {
+    /// What to tell the player, in plain words.
+    pub fn plain(&self) -> &'static str {
+        match self {
+            Error::InvalidBoard => "Ships must be in a straight line and can't touch — try again.",
+            Error::NotInRoom | Error::NoSuchRoom => "Start or join a game first.",
+            Error::AlreadyStarted => "The game has already started.",
+            _ => "Something went wrong — please try again.",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -65,6 +79,8 @@ struct Player {
     /// broadcast to the room, so they must never be accepted as credentials.
     token: String,
     board: Option<Board>,
+    /// Ships locked in; the game starts when both seated players are ready.
+    ready: bool,
     /// Set when the socket disconnects; cleared when the player reconnects.
     abandoned_at: Option<Instant>,
 }
@@ -75,6 +91,7 @@ impl Player {
             room: room.to_string(),
             token: format!("{:032x}", rand::thread_rng().gen::<u128>()),
             board: None,
+            ready: false,
             abandoned_at: None,
         }
     }
@@ -99,6 +116,9 @@ pub type AttackResult = (bool, Option<[(usize, usize); 2]>, bool);
 
 /// (my turn?, my board, opponent board with ships hidden, game over?)
 pub type GameState = (bool, Vec<String>, Vec<String>, bool);
+
+/// (am I ready?, is my opponent ready?) — false for an empty seat.
+pub type ReadyState = (bool, bool);
 
 impl Store {
     pub fn room_of(&self, sid: &str) -> Option<String> {
@@ -162,11 +182,12 @@ impl Store {
         if room.players.iter().flatten().any(|p| p == sid) {
             // Rejoining a finished game you were in resets it for a rematch.
             if room.stat == Status::GameOver {
-                // Fresh boards come from the upload step; drop the old ones so
-                // a failed upload can't start a game on a finished board.
+                // Both players lock in fresh boards with `ready`; drop the old
+                // ones so a game can't start on a finished board.
                 for id in room.players.clone().iter().flatten() {
                     if let Some(p) = self.players.get_mut(id) {
                         p.board = None;
+                        p.ready = false;
                     }
                 }
                 if let Some(room) = self.rooms.get_mut(&code) {
@@ -212,19 +233,74 @@ impl Store {
         }
     }
 
-    pub fn add_board(&mut self, sid: &str, board: Board) -> Result<()> {
+    /// The player's room, if it exists and no game is under way in it.
+    fn waiting_room_of(&self, sid: &str) -> Result<&Room> {
+        let code = self.room_of(sid).ok_or(Error::NotInRoom)?;
+        let room = self.rooms.get(&code).ok_or(Error::NoSuchRoom)?;
+        if room.stat != Status::Waiting {
+            return Err(Error::AlreadyStarted);
+        }
+        Ok(room)
+    }
+
+    /// Locks in the player's ships. Only before the game starts.
+    pub fn set_ready(&mut self, sid: &str, board: Board) -> Result<()> {
+        self.waiting_room_of(sid)?;
         if !board.is_valid_fleet() {
             return Err(Error::InvalidBoard);
         }
-        self.players.get_mut(sid).ok_or(Error::NotInRoom)?.board = Some(board);
+        let p = self.players.get_mut(sid).ok_or(Error::NotInRoom)?;
+        p.board = Some(board);
+        p.ready = true;
         Ok(())
     }
 
-    /// True when the room has two players and no game in progress.
-    pub fn ready_to_start(&self, code: &str) -> bool {
-        self.rooms
-            .get(code)
-            .is_some_and(|r| r.stat == Status::Waiting && r.players.iter().all(Option::is_some))
+    /// Unlocks the player's ships so they can move them. Keeps the board so a
+    /// refresh still restores the layout. Only before the game starts.
+    pub fn set_unready(&mut self, sid: &str) -> Result<()> {
+        self.waiting_room_of(sid)?;
+        self.players.get_mut(sid).ok_or(Error::NotInRoom)?.ready = false;
+        Ok(())
+    }
+
+    fn opponent_of(&self, sid: &str) -> Option<&String> {
+        let room = self.rooms.get(&self.room_of(sid)?)?;
+        room.players.iter().flatten().find(|p| *p != sid)
+    }
+
+    pub fn ready_state(&self, sid: &str) -> Option<ReadyState> {
+        let ready = |id: &str| self.players.get(id).is_some_and(|p| p.ready);
+        self.players.get(sid)?;
+        Some((ready(sid), self.opponent_of(sid).is_some_and(|o| ready(o))))
+    }
+
+    /// Before the game starts: the player's stored board (if they've sent one)
+    /// and whether they're ready, so a refresh keeps their layout.
+    pub fn placement_of(&self, sid: &str) -> Option<(Option<Vec<String>>, bool)> {
+        self.waiting_room_of(sid).ok()?;
+        let p = self.players.get(sid)?;
+        Some((p.board.clone().map(Into::into), p.ready))
+    }
+
+    /// Starts the game in `code` if both seats are filled, both players are
+    /// connected and ready, and no game is under way. The player in seat 2
+    /// (who joined) moves first; returns their id.
+    pub fn try_start(&mut self, code: &str) -> Option<String> {
+        let room = self.rooms.get(code)?;
+        let [Some(p1), Some(p2)] = &room.players else {
+            return None;
+        };
+        let set = |id: &str| {
+            self.players
+                .get(id)
+                .is_some_and(|p| p.ready && p.board.is_some() && p.abandoned_at.is_none())
+        };
+        if room.stat != Status::Waiting || !set(p1) || !set(p2) {
+            return None;
+        }
+        let first = p2.clone();
+        self.rooms.get_mut(code)?.stat = Status::P2Turn;
+        Some(first)
     }
 
     pub fn get_game_state(&self, sid: &str, code: &str) -> Result<GameState> {
@@ -266,34 +342,6 @@ impl Store {
             .collect();
 
         Ok((turn, player_board, opponent_board, game_over))
-    }
-
-    /// Starts the game in `code` with `sid` moving first. Both players must
-    /// have uploaded a valid board.
-    pub fn start(&mut self, sid: &str, code: &str) -> Result<()> {
-        let room = self.rooms.get(code).ok_or(Error::NoSuchRoom)?;
-        if room.stat != Status::Waiting {
-            return Err(Error::InvalidMove);
-        }
-        let [Some(p1), Some(p2)] = &room.players else {
-            return Err(Error::RoomNotFull);
-        };
-        let has_board = |id: &str| self.players.get(id).is_some_and(|p| p.board.is_some());
-        if !has_board(p1) || !has_board(p2) {
-            return Err(Error::NoBoard);
-        }
-        let room = self.rooms.get_mut(code).ok_or(Error::NoSuchRoom)?;
-        let [Some(p1), Some(p2)] = &room.players else {
-            return Err(Error::RoomNotFull);
-        };
-        room.stat = if p1 == sid {
-            Status::P1Turn
-        } else if p2 == sid {
-            Status::P2Turn
-        } else {
-            return Err(Error::NotInRoom);
-        };
-        Ok(())
     }
 
     /// Returns (hit, sunk ship bounds, game over). A miss passes the turn.
@@ -431,14 +479,14 @@ mod tests {
         b
     }
 
-    /// A store with a started game in which "a" moves first.
+    /// A store with a started game in which "a" (seat 2, the joiner) moves first.
     fn started() -> (Store, String) {
         let mut s = Store::default();
-        let code = s.add_room("a").unwrap();
-        s.join_room("b", &code).unwrap();
-        s.add_board("a", fleet()).unwrap();
-        s.add_board("b", fleet()).unwrap();
-        s.start("a", &code).unwrap();
+        let code = s.add_room("b").unwrap();
+        s.join_room("a", &code).unwrap();
+        s.set_ready("a", fleet()).unwrap();
+        s.set_ready("b", fleet()).unwrap();
+        assert_eq!(s.try_start(&code), Some("a".to_string()));
         (s, code)
     }
 
@@ -471,7 +519,7 @@ mod tests {
         assert_eq!(s.attack("a", (0, 0)), Ok((true, None, false)));
         assert_eq!(s.attack("a", (0, 0)), Err(Error::InvalidMove)); // already shot
         assert_eq!(s.attack("a", (9, 9)), Ok((false, None, false)));
-        assert_eq!(s.rooms[&code].stat, Status::P2Turn);
+        assert_eq!(s.rooms[&code].stat, Status::P1Turn); // b sits in seat 1
         assert!(s.attack("b", (9, 9)).is_ok());
         assert_eq!(s.attack("a", (10, 0)), Err(Error::InvalidMove));
     }
@@ -492,25 +540,102 @@ mod tests {
 
         assert_eq!(s.join_room("a", &code), Ok(())); // rematch
         assert_eq!(s.rooms[&code].stat, Status::Waiting);
-        assert!(s.ready_to_start(&code));
-        assert_eq!(s.start("a", &code), Err(Error::NoBoard)); // old boards dropped
+        // Old boards and ready flags are dropped: both must lock in again.
+        assert_eq!(s.ready_state("a"), Some((false, false)));
+        assert_eq!(s.placement_of("b"), Some((None, false)));
+        assert_eq!(s.try_start(&code), None);
+        s.set_ready("a", fleet()).unwrap();
+        assert_eq!(s.try_start(&code), None);
+        s.set_ready("b", fleet()).unwrap();
+        assert_eq!(s.try_start(&code), Some("a".to_string()));
     }
 
     #[test]
-    fn start_needs_both_valid_boards() {
+    fn start_needs_both_ready_with_valid_boards() {
+        let mut s = Store::default();
+        assert_eq!(s.set_ready("a", fleet()), Err(Error::NotInRoom));
+        let code = s.add_room("a").unwrap();
+        s.set_ready("a", fleet()).unwrap(); // can be ready while waiting for a friend
+        assert_eq!(s.ready_state("a"), Some((true, false)));
+        assert_eq!(s.try_start(&code), None); // no opponent yet
+        s.join_room("b", &code).unwrap();
+        assert_eq!(s.ready_state("b"), Some((false, true)));
+        assert_eq!(s.try_start(&code), None);
+        assert_eq!(
+            s.set_ready("b", Board([['e'; 10]; 10])),
+            Err(Error::InvalidBoard)
+        );
+        assert_eq!(s.ready_state("b"), Some((false, true)));
+        assert_eq!(s.try_start(&code), None);
+        s.set_ready("b", fleet()).unwrap();
+        assert_eq!(s.ready_state("a"), Some((true, true)));
+        assert_eq!(s.try_start(&code), Some("b".to_string())); // joiner first
+        assert_eq!(s.try_start(&code), None); // already started
+        assert_eq!(s.set_ready("a", fleet()), Err(Error::AlreadyStarted));
+    }
+
+    #[test]
+    fn unready_unlocks_until_the_game_starts() {
         let mut s = Store::default();
         let code = s.add_room("a").unwrap();
         s.join_room("b", &code).unwrap();
-        s.add_board("a", fleet()).unwrap();
-        assert_eq!(s.start("a", &code), Err(Error::NoBoard));
-        assert_eq!(
-            s.add_board("b", Board([['e'; 10]; 10])),
-            Err(Error::InvalidBoard)
-        );
-        assert_eq!(s.start("a", &code), Err(Error::NoBoard));
-        s.add_board("b", fleet()).unwrap();
-        assert_eq!(s.start("b", &code), Ok(()));
-        assert_eq!(s.start("b", &code), Err(Error::InvalidMove)); // already started
+        s.set_ready("a", fleet()).unwrap();
+        s.set_unready("a").unwrap();
+        assert_eq!(s.ready_state("a"), Some((false, false)));
+        s.set_ready("b", fleet()).unwrap();
+        assert_eq!(s.try_start(&code), None); // a is no longer ready
+        s.set_ready("a", fleet()).unwrap();
+        assert!(s.try_start(&code).is_some());
+        assert_eq!(s.set_unready("a"), Err(Error::AlreadyStarted));
+        assert_eq!(s.set_unready("nobody"), Err(Error::NotInRoom));
+        assert_eq!(s.placement_of("a"), None); // only before the start
+    }
+
+    #[test]
+    fn no_start_while_a_ready_player_is_disconnected() {
+        let mut s = Store::default();
+        let code = s.add_room("a").unwrap();
+        s.join_room("b", &code).unwrap();
+        s.set_ready("a", fleet()).unwrap();
+        s.mark_abandoned("a");
+        s.set_ready("b", fleet()).unwrap();
+        assert_eq!(s.try_start(&code), None);
+        let token = s.token_of("a").unwrap();
+        s.reconnect(&token, "a2").unwrap();
+        assert_eq!(s.try_start(&code), Some("b".to_string()));
+    }
+
+    #[test]
+    fn reconnect_before_start_keeps_board_and_ready() {
+        let mut s = Store::default();
+        let code = s.add_room("a").unwrap();
+        s.set_ready("a", fleet()).unwrap();
+        let token = s.token_of("a").unwrap();
+        s.mark_abandoned("a");
+        assert_eq!(s.reconnect(&token, "a2"), Some(code));
+        let (board, ready) = s.placement_of("a2").unwrap();
+        assert!(ready);
+        assert_eq!(board.unwrap()[0], "ssssseeeee");
+        assert_eq!(s.ready_state("a2"), Some((true, false)));
+
+        // Unready keeps the layout, so a refresh while editing restores it too.
+        s.set_unready("a2").unwrap();
+        assert!(matches!(s.placement_of("a2"), Some((Some(_), false))));
+    }
+
+    #[test]
+    fn opponent_leaving_keeps_my_ready() {
+        let mut s = Store::default();
+        let code = s.add_room("a").unwrap();
+        s.join_room("b", &code).unwrap();
+        s.set_ready("a", fleet()).unwrap();
+        s.set_ready("b", fleet()).unwrap();
+        s.delete_sid("b"); // left before anyone started (no try_start yet)
+        assert_eq!(s.ready_state("a"), Some((true, false)));
+        s.join_room("c", &code).unwrap();
+        assert_eq!(s.try_start(&code), None); // newcomer must get ready
+        s.set_ready("c", fleet()).unwrap();
+        assert_eq!(s.try_start(&code), Some("c".to_string()));
     }
 
     #[test]

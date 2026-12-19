@@ -13,11 +13,10 @@ use axum::{
     Router,
 };
 use board::Board;
-use futures_util::stream::StreamExt;
 use game::{Db, GameState, Store, ROOM_CODE_LENGTH};
 use serde::Deserialize;
 use socketioxide::{
-    extract::{Data, SocketRef, State},
+    extract::{AckSender, Data, SocketRef, State, TryData},
     SocketIo,
 };
 use tokio::net::TcpListener;
@@ -131,16 +130,25 @@ async fn on_connect(socket: SocketRef, Data(auth): Data<AuthPayload>, State(db):
         let restored = {
             let mut s = store(&db);
             s.reconnect(&token, sid)
-                .map(|room| (s.get_game_state(sid, &room), room))
+                .map(|room| (s.get_game_state(sid, &room), s.placement_of(sid), room))
         };
-        if let Some((state, room)) = restored {
-            let state = state.map(|state| emit_restore(&socket, state));
-            let _ = socket.join(room.clone());
-            let users = emit_update_room(&socket, &room);
-            // Dropped before the game started: run setup again now both are here.
-            if state.is_err() && users == 2 {
-                begin_game(&socket, &db, &room).await;
+        if let Some((state, placement, room)) = restored {
+            match (state, placement) {
+                (Ok(state), _) => emit_restore(&socket, state),
+                // Refreshed before the game started: give back their layout.
+                (Err(_), Some((board, ready))) => {
+                    let _ = socket.emit(
+                        "placement-restore",
+                        serde_json::json!({"board": board, "ready": ready}),
+                    );
+                }
+                (Err(_), None) => {}
             }
+            let _ = socket.join(room.clone());
+            emit_update_room(&socket, &room);
+            emit_ready_state(&socket, &db, &room);
+            // Both were ready but this player had dropped: start now.
+            maybe_start(&socket, &db, &room);
         }
     }
 
@@ -164,6 +172,7 @@ async fn on_connect(socket: SocketRef, Data(auth): Data<AuthPayload>, State(db):
             let _ = socket.leave_all();
             let _ = socket.join(room.clone());
             emit_update_room(&socket, &room);
+            emit_ready_state(&socket, &db, &room);
         },
     );
 
@@ -182,9 +191,29 @@ async fn on_connect(socket: SocketRef, Data(auth): Data<AuthPayload>, State(db):
             send_token(&socket, &db);
             let _ = socket.leave_all();
             let _ = socket.join(room.clone());
-            if emit_update_room(&socket, &room) == 2 {
-                begin_game(&socket, &db, &room).await;
-            }
+            emit_update_room(&socket, &room);
+            emit_ready_state(&socket, &db, &room);
+        },
+    );
+
+    // Locks in the player's ships. Ack: {ok: true} or {ok: false, error}.
+    socket.on(
+        "ready",
+        |socket: SocketRef, TryData::<Board>(board), ack: AckSender, State(db): State<Db>| async move {
+            let result = match board {
+                Ok(board) => store(&db).set_ready(socket.id.as_str(), board),
+                Err(_) => Err(game::Error::InvalidBoard),
+            };
+            after_ready_change(&socket, &db, ack, result);
+        },
+    );
+
+    // Unlocks the player's ships for editing; refused once the game starts.
+    socket.on(
+        "unready",
+        |socket: SocketRef, ack: AckSender, State(db): State<Db>| async move {
+            let result = store(&db).set_unready(socket.id.as_str());
+            after_ready_change(&socket, &db, ack, result);
         },
     );
 
@@ -230,44 +259,59 @@ fn send_token(socket: &SocketRef, db: &Db) {
     }
 }
 
-/// Collects both players' boards and starts the game, `socket` moving first.
-/// Does nothing unless the room has two players and no game in progress.
-async fn begin_game(socket: &SocketRef, db: &Db, room: &str) {
-    if !store(db).ready_to_start(room) {
+/// Answers a `ready`/`unready` ack, then tells the room and starts the game
+/// if both players are now ready.
+fn after_ready_change(socket: &SocketRef, db: &Db, ack: AckSender, result: game::Result<()>) {
+    let reply = match &result {
+        Ok(()) => serde_json::json!({"ok": true}),
+        Err(e) => {
+            tracing::info!("Ready change refused for {}: {e}", socket.id);
+            serde_json::json!({"ok": false, "error": e.plain()})
+        }
+    };
+    let _ = ack.send(reply);
+    if result.is_err() {
         return;
     }
-    let Ok(ack_stream) = socket
-        .within(room.to_string())
-        .emit_with_ack::<Vec<Board>>("upload", ())
-    else {
-        tracing::error!("Could not request boards");
+    let Some(room) = store(db).room_of(socket.id.as_str()) else {
         return;
     };
-    ack_stream
-        .for_each(|(id, ack)| {
-            let db = db.clone();
-            async move {
-                match ack {
-                    Ok(mut ack) => match ack.data.pop() {
-                        Some(board) => {
-                            if let Err(e) = store(&db).add_board(id.as_str(), board) {
-                                tracing::error!("Board from {id} rejected: {e}");
-                            }
-                        }
-                        None => tracing::error!("Empty board upload from {id}"),
-                    },
-                    Err(err) => tracing::error!("Ack error, {err}"),
-                }
-            }
-        })
-        .await;
-    // Fails (and the room stays on the waiting screen) unless both boards arrived.
-    if let Err(e) = store(db).start(socket.id.as_str(), room) {
-        tracing::error!("Start failed: {e}");
+    emit_ready_state(socket, db, &room);
+    maybe_start(socket, db, &room);
+}
+
+/// Starts the game if both seated players are connected and ready.
+/// The joiner (seat 2) moves first.
+fn maybe_start(socket: &SocketRef, db: &Db, room: &str) {
+    let Some(first) = store(db).try_start(room) else {
         return;
+    };
+    tracing::info!("Game started in {room}");
+    let _ = socket.within(room.to_string()).emit("turnover", first);
+}
+
+/// Sends each connected player in the room their own `{room, you, opponent}`
+/// ready flags.
+fn emit_ready_state(socket: &SocketRef, db: &Db, room: &str) {
+    let sockets = socket
+        .within(room.to_string())
+        .sockets()
+        .unwrap_or_default();
+    let states: Vec<_> = {
+        let s = store(db);
+        sockets
+            .iter()
+            .map(|sock| s.ready_state(sock.id.as_str()))
+            .collect()
+    };
+    for (sock, state) in sockets.iter().zip(states) {
+        if let Some((you, opponent)) = state {
+            let _ = sock.emit(
+                "ready-state",
+                serde_json::json!({"room": room, "you": you, "opponent": opponent}),
+            );
+        }
     }
-    tracing::info!("Game started");
-    let _ = socket.within(room.to_string()).emit("turnover", socket.id);
 }
 
 /// `delete` = explicit leave (seat freed now); otherwise a disconnect, which
@@ -285,12 +329,16 @@ fn leave_and_inform(socket: &SocketRef, db: &Db, delete: bool) {
     };
     let _ = socket.leave_all();
     emit_update_room(socket, &room);
-    let mut s = store(db);
-    if delete {
-        s.delete_sid(sid);
-    } else {
-        s.mark_abandoned(sid);
+    {
+        let mut s = store(db);
+        if delete {
+            s.delete_sid(sid);
+        } else {
+            s.mark_abandoned(sid);
+        }
     }
+    // The player who stayed sees their opponent's seat as not ready.
+    emit_ready_state(socket, db, &room);
 }
 
 /// Tells everyone in the room how many players are connected; returns that count.
