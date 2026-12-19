@@ -337,7 +337,8 @@ fn leave_and_inform(socket: &SocketRef, db: &Db, delete: bool) {
             s.mark_abandoned(sid);
         }
     }
-    // The player who stayed sees their opponent's seat as not ready.
+    // The player who stayed sees their opponent as not ready: the seat is
+    // empty (Leave) or its player has dropped (ready_state checks that).
     emit_ready_state(socket, db, &room);
 }
 

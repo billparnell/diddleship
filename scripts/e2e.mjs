@@ -48,6 +48,18 @@ check((await go.catch(() => null)) === H.id, 'both ready: game starts, joiner mo
 a = await ack(G, 'unready');
 check(a && a.ok === false, 'unready refused once the game has started');
 
+// A ready player who drops shows as not ready; back again shows as ready
+const J = await connect(null, fleet, false); all.push(J);
+J.emit('create'); const { room: rj } = await once(J, 'update-room'); await wait(50);
+await ack(J, 'ready', fleet());
+const K = await connect(null, fleet, false); all.push(K);
+let ks = once(K, 'ready-state'); K.emit('join', rj);
+check((await ks).opponent === true, 'opponent ready before dropping');
+const jTok = J.token; ks = once(K, 'ready-state'); J.disconnect();
+check((await ks.catch(() => null))?.opponent === false, 'opponent drops: shown as not ready');
+ks = once(K, 'ready-state'); const J2 = await connect(jTok, fleet, false); all.push(J2);
+check((await ks.catch(() => null))?.opponent === true, 'opponent reconnects: shown as ready again');
+
 // Normal game
 const A = await connect(); all.push(A);
 A.emit('create'); const { room } = await once(A, 'update-room'); await wait(50);

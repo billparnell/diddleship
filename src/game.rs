@@ -117,7 +117,8 @@ pub type AttackResult = (bool, Option<[(usize, usize); 2]>, bool);
 /// (my turn?, my board, opponent board with ships hidden, game over?)
 pub type GameState = (bool, Vec<String>, Vec<String>, bool);
 
-/// (am I ready?, is my opponent ready?) — false for an empty seat.
+/// (am I ready?, is my opponent ready?) — the opponent counts as not ready
+/// when their seat is empty or they've disconnected (the game can't start).
 pub type ReadyState = (bool, bool);
 
 impl Store {
@@ -269,9 +270,13 @@ impl Store {
     }
 
     pub fn ready_state(&self, sid: &str) -> Option<ReadyState> {
-        let ready = |id: &str| self.players.get(id).is_some_and(|p| p.ready);
-        self.players.get(sid)?;
-        Some((ready(sid), self.opponent_of(sid).is_some_and(|o| ready(o))))
+        let me = self.players.get(sid)?;
+        // Same test as try_start: a dropped player isn't ready to play.
+        let opponent = self
+            .opponent_of(sid)
+            .and_then(|o| self.players.get(o))
+            .is_some_and(|p| p.ready && p.abandoned_at.is_none());
+        Some((me.ready, opponent))
     }
 
     /// Before the game starts: the player's stored board (if they've sent one)
@@ -597,11 +602,14 @@ mod tests {
         let code = s.add_room("a").unwrap();
         s.join_room("b", &code).unwrap();
         s.set_ready("a", fleet()).unwrap();
+        assert_eq!(s.ready_state("b"), Some((false, true)));
         s.mark_abandoned("a");
+        assert_eq!(s.ready_state("b"), Some((false, false))); // dropped = not ready
         s.set_ready("b", fleet()).unwrap();
         assert_eq!(s.try_start(&code), None);
         let token = s.token_of("a").unwrap();
         s.reconnect(&token, "a2").unwrap();
+        assert_eq!(s.ready_state("b"), Some((true, true))); // back = ready again
         assert_eq!(s.try_start(&code), Some("b".to_string()));
     }
 
