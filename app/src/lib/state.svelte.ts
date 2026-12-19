@@ -13,7 +13,8 @@ export class State {
     socket: Socket;
 
     constructor() {
-        const url = import.meta.env.DEV ? 'ws://localhost:3000' : 'wss://battleship.icyground-d91964e0.centralindia.azurecontainerapps.io';
+        // In production the Rust server serves this page and the socket from the same origin.
+        const url = import.meta.env.DEV ? 'ws://localhost:3000' : window.location.origin;
         this.socket = io(url, {
             transports: ['websocket'],
             auth: { session: sessionStorage.getItem('session') }

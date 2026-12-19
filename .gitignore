@@ -1,4 +1,7 @@
 /target
 .vscode
 .env
-test.sql
+test.sql.DS_Store
+app/node_modules
+app/build
+app/.svelte-kit

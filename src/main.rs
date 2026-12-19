@@ -1,7 +1,11 @@
 mod board;
 mod game;
 
-use axum::Router;
+use axum::{
+    http::{header, StatusCode, Uri},
+    response::{IntoResponse, Response},
+    Router,
+};
 use board::Board;
 use dotenv::dotenv;
 use futures_util::stream::StreamExt;
@@ -16,6 +20,7 @@ use socketioxide::{
     SocketIo,
 };
 use sqlx::PgPool;
+use std::path::PathBuf;
 use tokio::net::TcpListener;
 use tracing_subscriber::FmtSubscriber;
 
@@ -35,12 +40,55 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     io.ns("/", on_connect);
 
-    let app = Router::new().layer(layer);
+    let app = Router::new().fallback(static_files).layer(layer);
 
-    let listener = TcpListener::bind("0.0.0.0:3000").await?;
+    // Railway injects PORT; default to 3000 for local dev and docker compose.
+    let port = std::env::var("PORT").unwrap_or_else(|_| "3000".to_string());
+    let listener = TcpListener::bind(format!("0.0.0.0:{port}")).await?;
     println!("listening on {}", listener.local_addr()?);
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+/// Serves the prebuilt SvelteKit app (adapter-static output) from STATIC_DIR.
+/// The socket.io layer handles /socket.io/ before requests reach this fallback.
+async fn static_files(uri: Uri) -> Response {
+    let dir = std::env::var("STATIC_DIR").unwrap_or_else(|_| "app/build".to_string());
+    let path = uri.path().trim_start_matches('/');
+    if path.split('/').any(|seg| seg == ".." || seg.contains('\\')) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let mut file = PathBuf::from(dir);
+    file.push(if path.is_empty() { "index.html" } else { path });
+    if file.is_dir() {
+        file.push("index.html");
+    }
+    let Ok(bytes) = tokio::fs::read(&file).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mime = match file.extension().and_then(|e| e.to_str()).unwrap_or("") {
+        "html" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" | "webmanifest" => "application/json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "ico" => "image/x-icon",
+        "woff2" => "font/woff2",
+        "txt" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    };
+    // SvelteKit fingerprints everything under _app/immutable, so it can be cached forever.
+    let cache = if path.starts_with("_app/immutable/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    (
+        [(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, cache)],
+        bytes,
+    )
+        .into_response()
 }
 
 #[derive(Debug, Deserialize)]
