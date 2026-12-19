@@ -8,7 +8,10 @@
   2026-12-18). Unpushed: docs commits + Phase 0 (375px layout fixes — a
   UI change; pushing redeploys) + Phase 1 (Ready protocol; safe to push alone —
   the interim client auto-readies, so play works exactly as before).
-- **Waiting on Bill:** (1) push `main`;
+- **Waiting on Bill:** (1) push `main`, then (Claude, next session) run
+  `node scripts/e2e.mjs https://diddleship.parnellprojects.com` once Railway
+  has redeployed — the e2e now tests `ready`, so it **fails against the old
+  live build** until the push lands; that's expected, not a regression;
   (2) Railway → diddleship → Metrics, confirm memory drops to zero when idle
   (Serverless); (3) a real game on two phones.
 - **Next task:** Phase 2 below (client placement + Ready button). Phases 0–1 done.
@@ -142,6 +145,9 @@ the layout (update its selectors when Phase 2 changes the setup screen).
    for memory dropping to zero when idle.
 
 ## Log
+- 2026-12-18 (wrap) — Phase 1 committed (`4573725`), unpushed. Tree clean,
+  18 unit tests green. Nothing parked. Next: Phase 2. Shell note: `cargo` may
+  not be on PATH in Claude's shell — use `~/.cargo/bin/cargo`.
 - 2026-12-18 — Phase 1 done: Ready protocol on the server. `ready(board)` /
   `unready` with `{ok}` / `{ok:false,error}` acks, `ready-state {room, you,
   opponent}` per player, `placement-restore` on refresh before the start,

@@ -22,10 +22,16 @@ its original stack, deployed to Railway as one service. No database.
 - No seat takeover by room code. Closing the tab forfeits the seat (refresh is fine).
 - Server validates uploaded boards (`Board::is_valid_fleet`: 5,4,3,3,2, straight,
   non-touching incl. diagonals — same rule as client placement) and only starts
-  a game when both valid boards are in. Don't log tokens.
+  a game when both players are `ready` with valid boards. Don't log tokens.
+
+## Protocol (Ready, 2026-12-18)
+- Client sends `ready(board)` / `unready` (ack `{ok}` or `{ok:false,error}`);
+  server sends `ready-state {room, you, opponent}`, `placement-restore` on
+  refresh before the start. Start = `Store::try_start`. Details: TECH_DESIGN.
+- Until Phase 2, the client auto-sends `ready` (interim; Phase 2 removes it).
 
 ## Run
-- `cargo test` — unit tests (green before commit). CI also runs clippy + fmt --check.
+- `cargo test` — unit tests (if `cargo` isn't on PATH: `~/.cargo/bin/cargo`) (green before commit). CI also runs clippy + fmt --check.
 - `cd app && npm ci && npm run build`, then `cargo run --release` → http://localhost:3000
 - Rust installed via rustup (1.100.1 as of 2026-12-18); Dockerfile pins the same version.
 
