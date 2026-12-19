@@ -1,9 +1,44 @@
 # Backlog
 
-## Now — Placement + Ready (decided 2026-12-18, see PRODUCT_BRIEF.md)
+## Where we are (2026-12-18, end of session)
+- **App:** live at https://diddleship.parnellprojects.com (Railway, Dockerfile,
+  `PORT=3000`, Serverless; Cloudflare proxied). Game works end to end: socket
+  e2e passes on the live site, and a headless-Chrome run at 375px played a game.
+- **Live build** includes the Diddleship rename (page title verified
+  2026-12-18). Unpushed: docs-only commits (backlog Phase 4, wrap docs).
+- **Waiting on Bill:** (1) push `main` (docs only — no behavior change);
+  (2) Railway → diddleship → Metrics, confirm memory drops to zero when idle
+  (Serverless); (3) a real game on two phones.
+- **Next task:** Phase 0 below (375px layout fixes) — small, and Phases 1–4
+  build on the same screen. Then Phase 1.
+
+
+## Now
 Do one phase per session, in order. Each ends green (`cargo test`,
 `node scripts/e2e.mjs` against a local server, `cd app && npm run build`),
-then commit.
+then commit. Check UI at 375px — headless Chrome works without the extension
+(PLAYBOOK "Verifying without the Chrome extension"); a working driver script
+pattern: two CDP targets, `Emulation.setDeviceMetricsOverride` 375×812, click
+"Create Room" in one, type the code + "Join Room" in the other.
+
+- [ ] **Phase 0 — 375px layout fixes** (found 2026-12-18 by headless Chrome on
+  the live site; `app/src/routes/+page.svelte`, `app/src/lib/*.svelte`)
+  - **Bug:** the top row (status pill + code + player count + red Leave) is
+    wider than 375px; Leave is cut off at the right edge and `main` has
+    `overflow-hidden`, so mid-game there's no reachable Leave. Let it wrap or
+    stack (status on its own line, controls below).
+  - Buttons are 48px → ≥56px (Create Room, Join Room, code input, Leave,
+    copy). Body text 16px → ≥18px.
+  - During play, show the opponent's board (the one you tap) first / on top,
+    or shrink your own board, so firing doesn't need a scroll each turn.
+  - Status wording: "Waiting for opponent" during play means "Their turn" —
+    say that; "Make a guess" → "Your turn — tap a square to fire".
+  - Footer still reads "© 2024 … All rights reserved" (upstream's line) —
+    replace with something plain, e.g. "Diddleship".
+  - Board cells are ~25px; a 10×10 grid can't reach 56px at 375px. Accept, but
+    keep the whole cell tappable and add a clear pressed/selected state.
+
+**Placement + Ready** (decided 2026-12-18, see PRODUCT_BRIEF.md):
 
 - [ ] **Phase 1 — Server: Ready protocol** (`src/game.rs`, `src/main.rs`)
   - Replace the server-initiated `upload` ack (`begin_game`) with a client
@@ -37,8 +72,8 @@ then commit.
   - Status line in plain words: "Place your ships, then tap Ready" /
     "Waiting for your friend to get ready" / "Your turn" / "Their turn".
   - Rematch starts from your previous layout.
-- [ ] **Phase 3 — Verify + ship.** Drive it in a real browser at 375px with two
-  tabs (Chrome extension needed — it wasn't connected on 2026-12-18): place,
+- [ ] **Phase 3 — Verify + ship.** Drive it at 375px with two tabs (Chrome
+  extension, or headless Chrome per PLAYBOOK): place,
   turn, refuse a bad spot, Ready/Change ships, full game, refresh mid-setup,
   rematch. Fix what's found, push, run `node scripts/e2e.mjs
   https://diddleship.parnellprojects.com`.
@@ -66,7 +101,8 @@ then commit.
     second tab joins the room, refresh after joining keeps the seat.
 
 ## Also open
-- [ ] Browser check of the current UI at 375px — folded into Phase 3.
+- [x] Browser check of the current UI at 375px — done 2026-12-18 (headless
+      Chrome, live site); findings became Phase 0.
 - [ ] Serverless: confirm memory hits zero when idle (service → Metrics).
 - [ ] Play a full game on two real devices against the live site.
 
@@ -76,20 +112,24 @@ then commit.
 - [x] `/security-review` + `/code-review` (2026-12-18) — findings fixed, see log.
 - [ ] No per-IP limit: bots that *stay connected* can still hold the 1000-room cap.
       Fine for friends-and-family; revisit before wide sharing (Cloudflare rate rule?).
-- [ ] Review mobile tap targets on the boards (10×10 grid at 375px ≈ 33px cells).
 - [ ] Create/join failures (room cap, bad code, room full) give no message in the UI — server only logs.
 - [ ] If an idle open tab keeps the service awake, disconnect the socket after a few minutes hidden.
 
 ## Railway deploy steps
 1. Push `main` (manual).
 2. Railway → project → **+ New → GitHub Repo → diddleship**. Uses the root `Dockerfile`.
-   No database and no variables needed (`PORT` is injected).
-3. **Settings → Networking → Generate Domain** (port 3000 if asked).
+   No database. One variable: `PORT=3000` (pins the port so the domain's target
+   port matches what the app listens on).
+3. **Settings → Networking → Generate Domain** (port 3000).
 4. Watch **Deployments → Build Logs** (Rust release build: several minutes).
 5. **Settings → Serverless** (a.k.a. App Sleeping) → on. Check Metrics next day
    for memory dropping to zero when idle.
 
 ## Log
+- 2026-12-18 (wrap) — Ran the 375px check with headless Chrome on the live
+  site (it had been wrongly marked blocked — the PLAYBOOK already covers
+  no-extension checks). Game plays; layout issues logged as Phase 0. Added
+  TECH_DESIGN.md. All green: 14 unit tests, fmt, ESLint, build, local e2e.
 - 2026-12-18 — Forked. Made it a single Railway service (server serves static
   build, binds $PORT, frontend uses same origin, Dockerfile builds both).
   Removed upstream Azure/Pages workflows. Not compiled locally — no Rust/Docker.

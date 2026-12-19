@@ -1,0 +1,79 @@
+# Diddleship — tech & design
+
+## Architecture
+One Railway service, one Docker image (root `Dockerfile`, three stages):
+1. `node:20-alpine` builds the SvelteKit static site (`app/` → `app/build`).
+2. `rust:1.100.1-alpine` builds the server (`cargo build --locked --release`).
+3. `alpine` runtime: `/bin/server` + static files at `/srv/static` (`STATIC_DIR`).
+
+The Rust server (Axum 0.7 + socketioxide 0.14) does both jobs on one port:
+the socket.io layer handles `/socket.io/`; everything else falls through to
+`static_files` in `src/main.rs`. The client connects to its own origin
+(`window.location.origin`), so no host is hardcoded anywhere.
+
+**Why:** upstream split the client (GitHub Pages) from the server (Azure) with
+the server URL hardcoded in the client. One service means one deploy, one
+domain, no CORS, and nothing to change when the domain changes.
+
+**Why a hand-written static handler, not `tower-http::ServeDir`:** when it was
+written, Rust wasn't installed locally and the `fs` feature would have changed
+`Cargo.lock` (the build uses `--locked`). It's 40 lines: rejects `..`/`\`
+segments, doesn't percent-decode (so `%2e%2e` is a literal name), strips leading
+slashes, sets content types, and caches `_app/immutable/*` forever. Swapping to
+`ServeDir` is now possible but not needed.
+
+## State: in memory, no database
+`src/game.rs` holds a `Store { rooms, players }` behind `Arc<Mutex<_>>`.
+All methods are synchronous; handlers lock, call, and drop the guard in one
+statement. **Never hold the lock across `.await`** (the compiler rejects it
+inside socket handlers anyway, because the guard isn't `Send`).
+
+**Why:** upstream used Postgres but ran `DELETE FROM players` on every boot, so
+nothing outlived a restart. Dropping it removed a ~$1–1.50/month always-on
+database and made the server idle at ~4 MB RSS. Trade-off, accepted: a deploy
+or restart (or Serverless sleep — only after 10 min with no traffic, and an open
+game tab keeps it awake) ends games in progress.
+
+Limits: `ABANDONED_TTL` = 3h (disconnected seats held for reconnect, then
+pruned every 10 min); `MAX_ROOMS` = 1000 (at the cap, rooms whose players have
+all disconnected are evicted first).
+
+## Socket protocol (current — Phase 1 of the backlog replaces `upload`)
+Client → server: `create`, `join(code)`, `attack([i, j])`, `leave`.
+Connect auth: `{ session: <seat token> }`.
+Server → client: `session(token)` (to that socket only), `update-room {room,
+users}`, `upload` (ack: board) when two players are in, `turnover(socketId)`,
+`attacked {by, at, hit, sunk, game_over}`, `restore {turn, player, opponent,
+gameover}`. Join/create failures are only logged (no client message yet).
+
+Rules: a hit keeps the turn, a miss passes it; the joiner moves first; the game
+ends when a fleet is gone; rejoining a finished room you were in = rematch
+(boards cleared, status back to waiting).
+
+## Security model (from the 2026-12-18 review)
+- **Seat token, not socket id.** Each seat gets a 128-bit random token
+  (`rand::thread_rng`, a CSPRNG), sent only to that socket. Reconnect compares
+  it in constant time. Socket ids are broadcast in `turnover`/`attacked`, so
+  upstream's "session = old socket id" let the opponent take your seat and read
+  your ships.
+- **No seat takeover by room code** (upstream allowed it for abandoned seats).
+- **Board validation** (`Board::is_valid_fleet`): exactly 5,4,3,3,2; straight;
+  no touching including diagonals; only `e`/`s` cells. Same rule as the
+  client's placement (`isOverlapping`), checked by a 1000-board test.
+- A game starts only when both boards are stored. Tokens are never logged.
+- Not covered: per-IP limits (bots that stay connected can hold the room cap).
+
+## Visual system (inherited, not yet aligned with house rules)
+Tailwind 3 + daisyUI 4 (dark theme by default), lucide icons. Measured at 375px
+on 2026-12-18 (headless Chrome, live site): no sideways scroll, but buttons are
+48px (rule: ≥56), body text 16px (rule: ≥18), board cells ~25px, the top status
+row overflows (Leave button cut off), and the board you fire at sits below your
+own board. Fix list is in BACKLOG.md "Phase 0".
+
+## Testing
+- `cargo test` — store and board rules (14 tests).
+- `node scripts/e2e.mjs [url]` — two real socket clients: game flow, reconnect,
+  rematch, and the three review attacks. Run against `cargo run --release`
+  locally and against the live URL after a deploy.
+- UI at 375px without the Chrome extension: headless Chrome over DevTools,
+  per PLAYBOOK "Verifying without the Chrome extension".

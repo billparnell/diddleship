@@ -34,6 +34,7 @@ its original stack, deployed to Railway as one service. No database.
 
 ## Docs
 - `PRODUCT_BRIEF.md` — what it is, who for, decisions.
+- `TECH_DESIGN.md` — architecture, protocol, security model, visual-system gaps, with reasoning.
 - `BACKLOG.md` — current phases (top unchecked = next task), deploy steps, log.
 - `scripts/e2e.mjs` — two-player socket test: `node scripts/e2e.mjs [url]`
   (start the server first: `cargo run --release` after `cd app && npm run build`).
