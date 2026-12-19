@@ -84,7 +84,8 @@ Tailwind 3 + daisyUI 4 (dark theme by default), lucide icons. Phase 0
   set to miss, because the fleet rule forbids ships touching even at corners.
   After a sink, the ring around the ship is set to miss too. Server:
   `Board::mark_redundant` (restore); client: `attacked` handler. They render
-  the same as real misses — open question in BACKLOG.md ("Also open").
+  the same as real misses. Kept as is (decided 2026-12-18): it follows from
+  the no-touching rule. If it confuses players, give them a lighter look.
 - Not yet tokenized: colours are daisyUI theme classes, no `theme.css`.
 
 ## Testing

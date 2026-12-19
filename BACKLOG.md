@@ -11,8 +11,6 @@
   (2) Railway → diddleship → Metrics, confirm memory drops to zero when idle
   (Serverless); (3) a real game on two phones.
 - **Next task:** Phase 1 below (server Ready protocol). Phase 0 is done.
-- **Open question for Bill:** the auto-marked squares around hits (see
-  "Also open"). Keep, restyle, or turn off? Answer before Phase 2.
 
 
 ## Now
@@ -109,18 +107,12 @@ the layout (update its selectors when Phase 2 changes the setup screen).
       Chrome, live site); findings became Phase 0.
 - [ ] Serverless: confirm memory hits zero when idle (service → Metrics).
 - [ ] Play a full game on two real devices against the live site.
-- [ ] **Decide: auto-marked squares around a hit** (Bill asked 2026-12-18 why
-      purple squares appear diagonally after a hit). It's upstream behavior on
-      purpose: ships can't touch, not even corner to corner, so the 4 diagonal
-      squares next to any hit can't hold a ship. The game marks them as misses
-      to save you wasted shots. When a ship sinks, the squares right next to it
-      get marked too. Code: `mark_redundant` in `src/board.rs` (on reconnect)
-      and the `attacked` handler in `app/src/lib/state.svelte.ts` (live). The
-      confusing part is that they look identical to a real miss. Options:
-      (a) keep, but give them a lighter "can't be here" look than a real miss;
-      (b) turn it off so only your actual shots show; (c) leave as is. Leaning
-      (a): it helps but stops looking like a shot you didn't take. Client-only
-      for (a)/(b), and it needs a separate cell type, e.g. `'x'`.
+- [x] **Auto-marked squares around a hit — keep as is** (decided 2026-12-18).
+      Bill asked why purple squares appear diagonally after a hit. It's
+      upstream behavior: ships can't touch, even at corners, so those squares
+      can't hold a ship and are marked as misses. Once the rule was explained,
+      Bill was fine with it. No change. If players get confused later, the fix
+      is a lighter "can't be here" look (a new cell type, client-only).
 
 ## Next
 - [x] Live at https://diddleship.parnellprojects.com (2026-12-18) — proxied (`server: cloudflare`, `cf-ray`); 13-step socket e2e passes against it.
@@ -142,6 +134,7 @@ the layout (update its selectors when Phase 2 changes the setup screen).
    for memory dropping to zero when idle.
 
 ## Log
+- 2026-12-18 — Decided: keep the auto-marked misses around hits unchanged.
 - 2026-12-18 (wrap) — Phase 0 committed (`6487132`), unpushed. Saved the
   375px two-tab driver as `scripts/ui-375.mjs`. Logged the "auto-marked
   squares" question for Bill. 14 unit tests green.
