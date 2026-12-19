@@ -1,7 +1,22 @@
 import { io, Socket } from 'socket.io-client';
+import {
+	cellsOf,
+	clampToBoard,
+	emptyGrid,
+	fits,
+	fleetFromGrid,
+	gridOf,
+	randomFleet,
+	type CellType,
+	type Grid,
+	type Ship
+} from './fleet';
 
 export type Phase = 'placement' | 'waiting' | 'selfturn' | 'otherturn' | 'gameover';
-export type CellType = 'e' | 's' | 'h' | 'm'; // empty, ship, hit, miss
+export type { CellType } from './fleet';
+
+const TOUCH = "Ships can't touch — try another square.";
+const EDGE = "That ship won't fit there — try another square.";
 
 export class State {
 	phase: Phase = $state('placement');
@@ -12,6 +27,8 @@ export class State {
 	turn = $state(-1); // -1 not my turn, 0 might be, 1 is
 	ready = $state(false); // our ships are locked in
 	opponentReady = $state(false);
+	selected = $state(-1); // index into playerBoard.ships while placing, -1 = none
+	message = $state(''); // plain-words feedback under the placement buttons
 	socket: Socket;
 
 	constructor() {
@@ -33,32 +50,34 @@ export class State {
 			this.room = room;
 			this.users = users;
 		});
-		// Interim (until Phase 2's Ready button): whenever the server says we
-		// aren't ready before a game, lock in the current layout right away.
 		this.socket.on('ready-state', ({ you, opponent }: { you: boolean; opponent: boolean }) => {
-			this.ready = you;
-			this.opponentReady = opponent;
-			if (you || !(this.phase == 'waiting' || this.phase == 'gameover')) return;
-			if (this.phase == 'gameover') {
-				this.playerBoard.randomize();
+			// A rematch (either of us rejoined the finished room) clears our ready flag:
+			// start again from the layout we just played with.
+			if (this.phase == 'gameover' && !you) {
+				this.playerBoard.draw();
 				this.opponentBoard = new Board(true);
+				this.turn = -1;
 				this.phase = 'waiting';
 			}
-			this.socket.emit('ready', this.playerBoard.board, (res: { ok: boolean; error?: string }) => {
-				if (!res.ok) console.warn('Ready refused:', res.error);
-			});
+			this.ready = you;
+			this.opponentReady = opponent;
+			if (you) this.selected = -1;
 		});
 		// Refreshed before the game started: the server gives back our layout.
 		this.socket.on(
 			'placement-restore',
 			({ board, ready }: { board: string[] | null; ready: boolean }) => {
-				if (board) this.playerBoard.board = board.map((s) => s.split('').map((c) => c as CellType));
+				// Locked in: the server's board is the one that counts. Not locked in:
+				// the layout saved in this tab is newer (edits since Change ships).
+				if (board && ready) this.playerBoard.setFromGrid(toGrid(board));
 				this.ready = ready;
 			}
 		);
 		this.socket.on('turnover', (id) => {
 			this.turn = id == this.socket.id ? 1 : -1;
-			this.phase = this.turn ? 'selfturn' : 'otherturn';
+			this.phase = this.turn == 1 ? 'selfturn' : 'otherturn';
+			this.selected = -1;
+			this.message = '';
 		});
 		this.socket.on('attacked', ({ by, at, hit, sunk, game_over }) => {
 			const [i, j]: [number, number] = at;
@@ -97,9 +116,7 @@ export class State {
 					}
 				}
 			}
-			if (game_over) {
-				this.phase = 'gameover';
-			}
+			this.phase = game_over ? 'gameover' : this.turn == 1 ? 'selfturn' : 'otherturn';
 		});
 
 		this.socket.on(
@@ -116,14 +133,99 @@ export class State {
 				gameover: boolean;
 			}) => {
 				this.turn = turn ? 1 : -1;
-				this.phase = this.turn ? 'selfturn' : 'otherturn';
-				this.playerBoard.board = player.map((s) => s.split('').map((c) => c as CellType));
-				this.opponentBoard.board = opponent.map((s) => s.split('').map((c) => c as CellType));
+				this.phase = this.turn == 1 ? 'selfturn' : 'otherturn';
+				// Keep the hits and misses on show, but remember the layout for a rematch.
+				this.playerBoard.setFromGrid(toGrid(player), false);
+				this.opponentBoard.board = toGrid(opponent);
 				if (gameover) {
 					this.phase = 'gameover';
 				}
 			}
 		);
+	}
+
+	/** Ships can be moved until you tap Ready or the game starts. */
+	canEdit() {
+		return this.hasNotStarted() && !this.ready;
+	}
+
+	/** Tap on your own board while placing: pick up a ship, or put the picked-up one here. */
+	tapOwnBoard(row: number, col: number) {
+		if (!this.canEdit()) return;
+		const b = this.playerBoard;
+		const hit = b.shipAt(row, col);
+		if (hit >= 0) {
+			this.selected = hit == this.selected ? -1 : hit;
+			this.message = this.selected >= 0 ? 'Now tap a square to move it there, or tap Turn.' : '';
+			return;
+		}
+		if (this.selected < 0) {
+			this.message = 'Tap one of your ships first.';
+			return;
+		}
+		this.moveSelected({ ...b.ships[this.selected], row, col });
+	}
+
+	turnSelected() {
+		if (!this.canEdit()) return;
+		if (this.selected < 0) {
+			this.message = 'Tap one of your ships first, then tap Turn.';
+			return;
+		}
+		const s = this.playerBoard.ships[this.selected];
+		this.moveSelected(clampToBoard({ ...s, horizontal: !s.horizontal }));
+	}
+
+	private moveSelected(to: Ship) {
+		const b = this.playerBoard;
+		const ok = fits(b.ships, to, this.selected);
+		if (ok != 'ok') {
+			this.message = ok == 'edge' ? EDGE : TOUCH;
+			return;
+		}
+		b.ships[this.selected] = to;
+		b.draw();
+		this.message = '';
+	}
+
+	shuffle() {
+		if (!this.canEdit()) return;
+		this.playerBoard.randomize();
+		this.selected = -1;
+		this.message = '';
+	}
+
+	lockIn() {
+		if (!this.canEdit() || !this.room) return;
+		this.selected = -1;
+		this.message = '';
+		this.socket.emit('ready', this.playerBoard.board, (res: { ok: boolean; error?: string }) => {
+			if (!res.ok) this.message = res.error ?? 'Something went wrong — try again.';
+		});
+	}
+
+	changeShips() {
+		if (!this.ready || !this.hasNotStarted()) return;
+		this.socket.emit('unready', (res: { ok: boolean; error?: string }) => {
+			if (!res.ok) this.message = res.error ?? 'Something went wrong — try again.';
+		});
+	}
+
+	/** The one-line status at the top of the page. */
+	status(): string {
+		switch (this.phase) {
+			case 'selfturn':
+				return 'Your turn — tap a square to fire';
+			case 'otherturn':
+				return 'Their turn';
+			case 'gameover':
+				return 'Game over';
+		}
+		if (!this.room) return 'Place your ships, then create or join a room';
+		if (!this.ready) return 'Place your ships, then tap Ready';
+		if (this.users < 2) return 'Waiting for your friend to join';
+		if (!this.opponentReady) return 'Waiting for your friend to get ready';
+		return 'Starting…';
 	}
 
 	attack(i: number, j: number) {
@@ -154,41 +256,60 @@ export class State {
 }
 
 export class Board {
-	static shipTypes = [5, 4, 3, 3, 2];
-	board: Array<Array<CellType>> = $state(
-		Array.from({ length: 10 }, () => Array.from({ length: 10 }, () => 'e'))
-	);
+	board: Grid = $state(emptyGrid());
+	ships: Ship[] = $state([]); // own board only: the fleet the grid is drawn from
 	isOpponent: boolean = false;
 
 	constructor(isOpponent: boolean) {
 		this.isOpponent = isOpponent;
-		if (!isOpponent) this.randomize();
+		if (isOpponent) return;
+		// The layout survives a refresh even if it wasn't locked in with Ready.
+		const saved = fleetFromGrid(loadLayout() ?? emptyGrid());
+		if (saved) {
+			this.ships = saved;
+			this.draw();
+		} else this.randomize();
 	}
 
 	randomize() {
-		this.board = Array.from({ length: 10 }, () => Array.from({ length: 10 }, () => 'e'));
-		for (const shipLength of Board.shipTypes) {
-			while (true) {
-				const dir = Math.round(Math.random());
-				const x = Math.floor(Math.random() * (dir ? 10 : 11 - shipLength));
-				const y = Math.floor(Math.random() * (dir ? 11 - shipLength : 10));
-				if (this.isOverlapping(x, y, shipLength, dir)) continue;
-				for (let i = 0; i < shipLength; i++) {
-					this.board[dir ? x : x + i][dir ? y + i : y] = 's';
-				}
-				break;
-			}
-		}
+		this.ships = randomFleet();
+		this.draw();
 	}
 
-	isOverlapping(x: number, y: number, length: number, dir: number): boolean {
-		for (let i = -1; i < 2; i++) {
-			for (let j = -1; j < length + 1; j++) {
-				const [tx, ty] = [x + (dir ? i : j), y + (dir ? j : i)];
-				if (tx < 0 || tx >= 10 || ty < 0 || ty >= 10) continue;
-				if (this.board[tx][ty] != 'e') return true;
-			}
-		}
-		return false;
+	/** Redraw the grid from the ships (clears hits and misses), and remember the layout. */
+	draw() {
+		this.board = gridOf(this.ships);
+		saveLayout(this.board);
 	}
+
+	/** Take the ships from a grid the server sent; `redraw` false keeps that grid's hits/misses on show. */
+	setFromGrid(grid: Grid, redraw = true) {
+		const ships = fleetFromGrid(grid);
+		if (ships) this.ships = ships;
+		if (redraw && ships) this.draw();
+		else this.board = grid;
+	}
+
+	/** Index of the ship covering (row, col), or -1. */
+	shipAt(row: number, col: number): number {
+		return this.ships.findIndex((s) => cellsOf(s).some(([r, c]) => r == row && c == col));
+	}
+}
+
+// Kept per tab in sessionStorage (like the seat token), as 10 strings of 'e'/'s'.
+function saveLayout(grid: Grid) {
+	sessionStorage.setItem('layout', JSON.stringify(grid.map((r) => r.join(''))));
+}
+
+function loadLayout(): Grid | null {
+	try {
+		const rows = JSON.parse(sessionStorage.getItem('layout') ?? 'null');
+		return Array.isArray(rows) && rows.length == 10 ? toGrid(rows) : null;
+	} catch {
+		return null;
+	}
+}
+
+function toGrid(rows: string[]): Grid {
+	return rows.map((s) => s.split('').map((c) => c as CellType));
 }

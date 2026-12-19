@@ -1,20 +1,23 @@
 # Backlog
 
-## Where we are (2026-12-18, end of session)
+## Where we are (2026-12-19)
 - **App:** live at https://diddleship.parnellprojects.com (Railway, Dockerfile,
   `PORT=3000`, Serverless; Cloudflare proxied). Game works end to end: socket
   e2e passes on the live site, and a headless-Chrome run at 375px played a game.
 - **Live build** includes the Diddleship rename (page title verified
   2026-12-18). Unpushed (code-reviewed 2026-12-19, finding fixed): docs commits + Phase 0 (375px layout fixes — a
   UI change; pushing redeploys) + Phase 1 (Ready protocol; safe to push alone —
-  the interim client auto-readies, so play works exactly as before).
+  the interim client auto-readies, so play works exactly as before) +
+  **Phase 2 (2026-12-19: tap-to-move placement + Ready button — players now
+  must tap Ready, so pushing changes how a game starts).** Phase 3 is the
+  ship check; consider pushing after it rather than before.
 - **Waiting on Bill:** (1) push `main`, then (Claude, next session) run
   `node scripts/e2e.mjs https://diddleship.parnellprojects.com` once Railway
   has redeployed — the e2e now tests `ready`, so it **fails against the old
   live build** until the push lands; that's expected, not a regression;
   (2) Railway → diddleship → Metrics, confirm memory drops to zero when idle
   (Serverless); (3) a real game on two phones.
-- **Next task:** Phase 2 below (client placement + Ready button). Phases 0–1 done.
+- **Next task:** Phase 3 below (verify + ship). Phases 0–2 done.
 
 
 ## Now
@@ -66,7 +69,8 @@ the layout (update its selectors when Phase 2 changes the setup screen).
     both ready, unready refused after start, rematch resets ready, reconnect
     keeps board + ready. Update `scripts/e2e.mjs`: clients send `ready` instead
     of answering `upload`.
-- [ ] **Phase 2 — Client: tap-to-move placement + Ready button** (`app/src/lib/`)
+- [x] **Phase 2 — Client: tap-to-move placement + Ready button** — done
+  2026-12-19, see log and TECH_DESIGN "Client placement" (`app/src/lib/`)
   - Track ships as `{len, row, col, horizontal}`; derive the grid from them.
   - Tap any cell of a ship → selected (highlight). Tap an empty cell → move the
     selected ship so its top/left end is there. "Turn" rotates the selected ship
@@ -85,11 +89,14 @@ the layout (update its selectors when Phase 2 changes the setup screen).
   - Fix while here: `phase = this.turn ? …` treats -1 as truthy (see log).
   - The 375px audit measures the `h-14` buttons (Create/Join/Leave/copy) at
     53px, not 56 — check why when the new buttons go in.
-- [ ] **Phase 3 — Verify + ship.** Drive it at 375px with two tabs (Chrome
-  extension, or headless Chrome per PLAYBOOK): place,
-  turn, refuse a bad spot, Ready/Change ships, full game, refresh mid-setup,
-  rematch. Fix what's found, push, run `node scripts/e2e.mjs
-  https://diddleship.parnellprojects.com`.
+- [ ] **Phase 3 — Verify + ship.** `node scripts/ui-375.mjs` already drives
+  place, refused spot, Turn, Ready/Change ships, refresh mid-setup and while
+  Ready, full game, rematch (22 checks, all pass locally 2026-12-19). Still to
+  do by eye: Turn near an edge (slides back on), "Turn" with nothing picked,
+  the opponent's view when *they* tap Play Again mid-read of the result,
+  and a light-theme (cupcake) look at the yellow selected ship. Then Bill
+  pushes; run `node scripts/e2e.mjs https://diddleship.parnellprojects.com`
+  and `node scripts/ui-375.mjs https://diddleship.parnellprojects.com/`.
 
 - [ ] **Phase 4 — Share a join link instead of a code** (client only; requested 2026-12-18)
   - In a room, show a big **Share** button (≥56px) next to the code. It calls
@@ -145,6 +152,24 @@ the layout (update its selectors when Phase 2 changes the setup screen).
    for memory dropping to zero when idle.
 
 ## Log
+- 2026-12-19 — **Phase 2 done** (client placement + Ready). New
+  `app/src/lib/fleet.ts` (pure rules: ships as `{len,row,col,horizontal}`,
+  `fits`, `isOverlapping`, `randomFleet`, `fleetFromGrid`); `state.svelte.ts`
+  gains tap/turn/shuffle/lockIn/changeShips + `status()`; interim auto-ready
+  removed; `-1`-is-truthy `phase` bug fixed (turnover + restore), and
+  `attacked` now keeps `phase` current. Calls made in the spirit of the brief:
+  pre-room status "Place your ships, then create or join a room"; Ready
+  alone shows "Waiting for your friend to join"; Turn slides a ship back on
+  the board instead of refusing at an edge. **Found while verifying:** the
+  server only stores a board on Ready, so an un-readied layout was lost on
+  refresh → layout now also kept in sessionStorage (server board wins when
+  Ready). **The 53px buttons:** layout height is 56; daisyUI's button-pop
+  scale animation stalls in background headless tabs, so the audit now uses
+  `offsetHeight`. **e2e flake fixed:** the first hit waited only for A's copy
+  of `attacked`; a late copy at B shifted later checks by one event — now
+  waits for both (6/6 runs pass). Green: 18 cargo tests, e2e, svelte-check,
+  ESLint, build, `ui-375.mjs` 22/22 with no console errors. Prettier reformat
+  of `state.svelte.ts` committed separately.
 - 2026-12-19 (wrap) — `/code-review` of Phases 0–1 found one bug, fixed:
   `ready_state` reported a *disconnected* opponent as ready (only Leave
   cleared it), so a waiting player would see "both ready" with no start.

@@ -65,10 +65,25 @@ Why per-player `{you, opponent}` rather than a seat array: the client doesn't
 know its seat number and socket ids are the only other handle, so this needs no
 extra client bookkeeping.
 
-**Interim client (until Phase 2):** `state.svelte.ts` answers every
-`ready-state` with `you: false` (while waiting or after a game) by sending
-`ready` with its random board, so the game still starts on join as before.
-Phase 2 replaces that with the Ready button.
+**Client placement (Phase 2, 2026-12-19).** Rules live in
+`app/src/lib/fleet.ts` (pure functions, no Svelte): the fleet is a list of
+`Ship {len, row, col, horizontal}` (row/col = top/left end) and the grid is
+drawn from it (`gridOf`). `fits(ships, ship, skip)` → `ok | edge | touch`
+uses `isOverlapping` with the moving ship left out — the same no-touching
+rule as the server. `fleetFromGrid` reads ships back out of a grid ('s' and
+'h' both count), used for `placement-restore` and mid-game `restore`, so a
+rematch after a refresh still knows the layout.
+`State` (`state.svelte.ts`): `selected` ship index, `message` (plain-words
+feedback), `tapOwnBoard` (tap a ship = pick up / put down; tap empty =
+move top/left end there), `turnSelected` (rotates in place, slides back on
+if it would hang off the edge), `shuffle`, `lockIn` (`ready`, only with a
+room), `changeShips` (`unready`), `status()` (the top line, from `phase` +
+ready flags). Editing is allowed while `hasNotStarted() && !ready`.
+- **Layout survives refresh:** the server only stores a board on `ready`, so
+  every redraw also saves it in sessionStorage (`layout`, per tab, like the
+  token). On `placement-restore`, the server's board wins only if `ready`.
+- **Rematch:** a `ready-state` with `you: false` while `phase == gameover`
+  means a rematch began — redraw from the kept ships, fresh opponent board.
 
 Rules: a hit keeps the turn, a miss passes it; the joiner moves first; the game
 ends when a fleet is gone; rejoining a finished room you were in = rematch
@@ -100,10 +115,19 @@ Tailwind 3 + daisyUI 4 (dark theme by default), lucide icons. Phase 0
 - Board cells are ~28px at 375px — a 10×10 grid can't reach 56px, accepted.
   The whole cell is the button; the opponent board shows a pressed state
   (`active:brightness-75` + ring) and uses `touch-manipulation` (no double-tap zoom).
-- Status wording: "Place your ships" / "Your turn — tap a square to fire" /
-  "Their turn" / "Game over".
-- Known quirk: daisyUI's button-pop animation briefly scales buttons to 95%,
-  so a measurement right after a render can read 53px. Not a real shortfall.
+- Status wording (`State.status()`): "Place your ships, then create or join a
+  room" / "Place your ships, then tap Ready" / "Waiting for your friend to
+  join" / "Waiting for your friend to get ready" / "Your turn — tap a square
+  to fire" / "Their turn" / "Game over".
+- Placement controls under your board: one hint line, **Shuffle** + **Turn**
+  (two columns), **Ready** (full width, `btn-success`, only once in a room);
+  while Ready, a single **Change ships** (`btn-outline`). Feedback line in
+  `text-warning` with `role=status`. The selected ship's squares are
+  `bg-warning` with a ring (Board's `selected` prop); your board gets the
+  pressed state only while you can edit (`tappable` prop).
+- Button heights: daisyUI's button-pop animation scales buttons to 95% and
+  stalls in background headless tabs, which read as 53px. Layout height is
+  56px; `ui-375.mjs` measures `offsetHeight` (2026-12-19).
 - Auto-marked misses (upstream): after a hit, the 4 diagonal neighbours are
   set to miss, because the fleet rule forbids ships touching even at corners.
   After a sink, the ring around the ship is set to miss too. Server:

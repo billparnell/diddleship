@@ -28,7 +28,7 @@ its original stack, deployed to Railway as one service. No database.
 - Client sends `ready(board)` / `unready` (ack `{ok}` or `{ok:false,error}`);
   server sends `ready-state {room, you, opponent}`, `placement-restore` on
   refresh before the start. Start = `Store::try_start`. Details: TECH_DESIGN.
-- Until Phase 2, the client auto-sends `ready` (interim; Phase 2 removes it).
+- Client: placement rules in `app/src/lib/fleet.ts`; players tap Ready (Phase 2, 2026-12-19).
 
 ## Run
 - `cargo test` — unit tests (if `cargo` isn't on PATH: `~/.cargo/bin/cargo`) (green before commit). CI also runs clippy + fmt --check.

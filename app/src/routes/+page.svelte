@@ -26,13 +26,7 @@
 					<h2
 						class="text-xl sm:text-2xl font-semibold rounded-full bg-base-300 py-3 px-6 text-center sm:text-left"
 					>
-						{gameState.hasNotStarted()
-							? 'Place your ships'
-							: gameState.phase === 'gameover'
-								? 'Game over'
-								: gameState.turn >= 0
-									? 'Your turn — tap a square to fire'
-									: 'Their turn'}
+						{gameState.status()}
 					</h2>
 					{#if gameState.room}
 						<div class="flex flex-row items-center gap-3">
@@ -64,8 +58,44 @@
 						<Board
 							class={gameState.turn < 0 ? 'scale-[1.01]' : 'opacity-60'}
 							board={gameState.playerBoard}
-							callback={() => {}}
+							callback={(i, j) => gameState.tapOwnBoard(i, j)}
+							tappable={gameState.canEdit()}
+							selected={gameState.playerBoard.ships[gameState.selected] ?? null}
 						/>
+
+						{#if gameState.hasNotStarted()}
+							<div class="mt-4 space-y-3">
+								{#if gameState.canEdit()}
+									<p class="text-base-content/80">Tap a ship, then tap where it should go.</p>
+									<div class="grid grid-cols-2 gap-3">
+										<button
+											class="btn btn-neutral h-14 min-h-14 text-xl"
+											onclick={() => gameState.shuffle()}>Shuffle</button
+										>
+										<button
+											class="btn btn-neutral h-14 min-h-14 text-xl"
+											onclick={() => gameState.turnSelected()}>Turn</button
+										>
+									</div>
+									{#if gameState.room}
+										<button
+											class="btn btn-success w-full h-14 min-h-14 text-xl"
+											onclick={() => gameState.lockIn()}>Ready</button
+										>
+									{/if}
+								{:else if gameState.ready}
+									<button
+										class="btn btn-outline w-full h-14 min-h-14 text-xl"
+										onclick={() => gameState.changeShips()}>Change ships</button
+									>
+								{/if}
+								{#if gameState.message}
+									<p class="text-warning font-semibold" role="status" aria-live="polite">
+										{gameState.message}
+									</p>
+								{/if}
+							</div>
+						{/if}
 					</div>
 					<div class={playing ? 'order-first md:order-none' : ''}>
 						<h3 class="text-lg font-medium mb-2">Opponent's Board</h3>
