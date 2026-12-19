@@ -27,3 +27,6 @@ Accounts, play against the computer, chat, public lobbies/matchmaking, stats.
   to rotate, "Shuffle" for a random layout) — not drag-and-drop, which is too
   fiddly on ~30px cells. Ships lock with a **Ready** button; the game starts when
   both players are Ready. See BACKLOG.md "Placement + Ready".
+- 2026-12-18 — Inviting: a **Share** button sends a join link
+  (`/?room=ABCD`) through the phone's share sheet; opening it joins the room.
+  Typing the code still works.

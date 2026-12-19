@@ -43,6 +43,28 @@ then commit.
   rematch. Fix what's found, push, run `node scripts/e2e.mjs
   https://diddleship.parnellprojects.com`.
 
+- [ ] **Phase 4 — Share a join link instead of a code** (client only; requested 2026-12-18)
+  - In a room, show a big **Share** button (≥56px) next to the code. It calls
+    `navigator.share({ title: 'Diddleship', text: 'Come play Diddleship with me!',
+    url })` — the iPhone share sheet (Messages, email…). If `navigator.share`
+    isn't available (most desktops), copy the link and show "Link copied".
+  - Link format: `https://diddleship.parnellprojects.com/?room=ABCD` — a query
+    string, so it works with the static build and needs no server change.
+    Build it from `window.location.origin`, never a hardcoded host.
+  - On page load, if `?room=` is present: join that room automatically (the
+    friend lands in the room, places ships, taps Ready), then remove the
+    parameter with `history.replaceState` so a later refresh or "Leave" doesn't
+    re-join.
+  - If the room is full, finished or doesn't exist, say so in plain words
+    ("That game is full or has ended — ask for a new link"). Needs a server
+    reply for join failures (today they're only logged) — this also closes the
+    "Create/join failures give no message" item below.
+  - Keep the typed-code path working for people who'd rather read it out.
+  - Nice to have: Open Graph `<meta>` tags (title, description, image) in
+    `app/src/app.html` so the link shows a preview card in Messages.
+  - Verify at 375px: share sheet fallback on desktop, opening the link in a
+    second tab joins the room, refresh after joining keeps the seat.
+
 ## Also open
 - [ ] Browser check of the current UI at 375px — folded into Phase 3.
 - [ ] Serverless: confirm memory hits zero when idle (service → Metrics).
@@ -88,3 +110,4 @@ then commit.
 - 2026-12-18 — Renamed to Diddleship. Decided ship placement: tap-to-move +
   Ready button (phases above). Moved the socket e2e test into
   `scripts/e2e.mjs` (passes against the live site). Added PRODUCT_BRIEF.md.
+- 2026-12-18 — Added Phase 4: Share button with a join link (`?room=ABCD`).
